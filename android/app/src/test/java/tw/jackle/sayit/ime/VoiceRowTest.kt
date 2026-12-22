@@ -81,19 +81,19 @@ class VoiceRowTest {
     }
 
     @Test fun candidateUsesLocalCoordinatesAndExcludesOutsideEdges() {
-        listOf("。", "？", "！", "、").forEachIndexed { index, mark ->
-            assertEquals(mark, candidateAt(index * 48f, 0f, 192, 48, false))
+        listOf("「", "」", "；").forEachIndexed { index, mark ->
+            assertEquals(mark, candidateAt(index * 48f, 0f, 144, 48, false))
         }
-        assertNull(candidateAt(-1f, 2f, 192, 48, false))
-        assertNull(candidateAt(192f, 2f, 192, 48, false))
-        assertNull(candidateAt(1f, -1f, 192, 48, false))
-        assertNull(candidateAt(1f, 48f, 192, 48, false))
+        assertNull(candidateAt(-1f, 2f, 144, 48, false))
+        assertNull(candidateAt(144f, 2f, 144, 48, false))
+        assertNull(candidateAt(1f, -1f, 144, 48, false))
+        assertNull(candidateAt(1f, 48f, 144, 48, false))
     }
 
     @Test fun highlightTracksSlideExitAndReturnBeforeRelease() {
-        assertEquals(listOf("。", "。", "？", "！", null, "。"),
-            listOf(24f to 80f, 24f to 24f, 72f to 24f, 120f to 24f, 120f to 50f, 24f to 80f).map { (x, y) ->
-                candidateAt(x, y, 192, 48, y >= 54f)
+        assertEquals(listOf("。", "「", "「", "」", null, "。"),
+            listOf(24f to 80f, 24f to 24f, 24f to 24f, 72f to 24f, 72f to 50f, 24f to 80f).map { (x, y) ->
+                candidateAt(x, y, 144, 48, y >= 54f)
             })
     }
 

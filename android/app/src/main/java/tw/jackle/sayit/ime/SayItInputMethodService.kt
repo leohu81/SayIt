@@ -1,5 +1,6 @@
 package tw.jackle.sayit.ime
 
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
@@ -34,7 +35,9 @@ import tw.jackle.sayit.core.session.RecordingEndReason
 import tw.jackle.sayit.core.session.RecordingSession
 import tw.jackle.sayit.core.session.SessionFailure
 import tw.jackle.sayit.core.session.SessionState
+import tw.jackle.sayit.core.storage.ClipboardEntry
 import tw.jackle.sayit.core.storage.EnvironmentIssue
+import tw.jackle.sayit.core.storage.FavoriteEntry
 import tw.jackle.sayit.core.storage.ImeEnvironmentHelper
 import tw.jackle.sayit.core.storage.KeyReadResult
 import tw.jackle.sayit.core.storage.LocalRecord
@@ -91,7 +94,22 @@ class SayItInputMethodService : InputMethodService(), KeyboardCallbacks {
         serviceScope.launch {
             app.syncFiles.pendingServices.collect { keyboardView?.showSyncReminder(it) }
         }
+        // 監聽系統剪貼簿：有新內容時即時寫入 store，讓鍵盤「剪貼簿」清單保持最新
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return
+        clipboardListener = object : android.content.ClipboardManager.OnPrimaryClipChangedListener {
+            override fun onPrimaryClipChanged() {
+                val clip = cm.primaryClip
+                val text = clip?.getItemAt(0)?.coerceToText(this@SayItInputMethodService)?.toString().orEmpty().trim()
+                if (text.isNotEmpty()) {
+                    app.clipboardStore.add(text)
+                    refreshUi()
+                }
+            }
+        }
+        runCatching { cm.addPrimaryClipChangedListener(clipboardListener) }
     }
+
+    private var clipboardListener: android.content.ClipboardManager.OnPrimaryClipChangedListener? = null
 
     override fun onCreateInputView(): View {
         val palette = KeyboardPalette.resolve(this, app.preferences.appearance)
@@ -159,6 +177,10 @@ class SayItInputMethodService : InputMethodService(), KeyboardCallbacks {
     }
 
     override fun onDestroy() {
+        clipboardListener?.let {
+            runCatching { (getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager)?.removePrimaryClipChangedListener(it) }
+        }
+        clipboardListener = null
         recorder.stop()
         activeUploadJob?.cancel()
         mainHandler.removeCallbacksAndMessages(null)
@@ -197,6 +219,37 @@ class SayItInputMethodService : InputMethodService(), KeyboardCallbacks {
             SessionState.Transcribing -> Unit
             else -> startRecordingFlow()
         }
+    }
+
+    override fun onMicCapsuleLongPress() {
+        // 長按「開始說話」：直接切到系統／Google 語音輸入法（由它負責離線聽寫）
+        haptic()
+        switchToGoogleVoiceInputMethod()
+    }
+
+    private fun switchToGoogleVoiceInputMethod() {
+        val target = "com.google.android.tts/com.google.android.apps.speech.tts.googletts.settings.asr.voiceime.VoiceInputMethodService"
+        // 先嘗試直接寫入 Secure 設定（需 WRITE_SECURE_SETTINGS）
+        val wrote = runCatching {
+            Settings.Secure.putString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD, target)
+            true
+        }.getOrDefault(false)
+        if (wrote) {
+            // 寫入後立即切回 SayIt，避免卡死在 Google IME
+            mainHandler.postDelayed({
+                runCatching {
+                    Settings.Secure.putString(
+                        contentResolver,
+                        Settings.Secure.DEFAULT_INPUT_METHOD,
+                        "tw.jackle.sayit/.ime.SayItInputMethodService"
+                    )
+                }
+            }, 1200)
+            refreshUi()
+            return
+        }
+        // 沒有 WRITE_SECURE_SETTINGS 權限時，fallback 到系統輸入法選擇畫面
+        ImeEnvironmentHelper.showInputMethodPicker(this)
     }
 
     override fun onCancelTap() {
@@ -431,14 +484,72 @@ class SayItInputMethodService : InputMethodService(), KeyboardCallbacks {
 
     override fun onSwitchIme() {
         haptic()
-        val switched = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            switchToNextInputMethod(false)
-        } else {
-            false
+        // 左下角地球符號：直接顯示系統輸入法選擇畫面
+        ImeEnvironmentHelper.showInputMethodPicker(this)
+    }
+
+    override fun onSelectAll() {
+        haptic()
+        currentInputConnection?.performContextMenuAction(android.R.id.selectAll)
+        refreshUi()
+    }
+
+    override fun onCopy() {
+        haptic()
+        currentInputConnection?.performContextMenuAction(android.R.id.copy)
+        refreshUi()
+    }
+
+    override fun onPaste() {
+        haptic()
+        val cm = getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+        val clip = cm?.primaryClip
+        if (clip != null && clip.itemCount > 0) {
+            val text = clip.getItemAt(0).coerceToText(this).toString()
+            if (text.isNotEmpty()) {
+                currentInputConnection?.commitText(text, 1)
+                session.observeInputChange(InputChangeKind.KEY_PRESSED)
+                app.clipboardStore.add(text)
+                refreshUi()
+                return
+            }
         }
-        if (!switched) {
-            ImeEnvironmentHelper.showInputMethodPicker(this)
-        }
+        currentInputConnection?.performContextMenuAction(android.R.id.paste)
+        refreshUi()
+    }
+
+    override fun onOpenSettings() {
+        haptic()
+        startActivity(Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        })
+    }
+
+    override fun onFavoriteItemTap(entry: FavoriteEntry) {
+        haptic()
+        onCommitText(entry.mainText)
+    }
+
+    override fun onFavoriteItemLongPress(entry: FavoriteEntry) {
+        haptic()
+        onCommitText(entry.subText ?: entry.mainText)
+    }
+
+    override fun onClipboardItemTap(entry: ClipboardEntry) {
+        haptic()
+        onCommitText(entry.text)
+    }
+
+    override fun onClipboardClearAll() {
+        haptic()
+        app.clipboardStore.clearAll()
+        refreshUi()
+    }
+
+    override fun onClipboardTogglePin(entry: ClipboardEntry) {
+        haptic()
+        app.clipboardStore.togglePin(entry.id)
+        refreshUi()
     }
 
     override fun onToggleShift() {
@@ -690,12 +801,16 @@ class SayItInputMethodService : InputMethodService(), KeyboardCallbacks {
 
     private fun refreshUi() {
         val issue = currentEnvironmentIssue()
+        val favorites = runCatching { app.favoriteStore.list() }.getOrDefault(emptyList())
+        val clips = runCatching { app.clipboardStore.list() }.getOrDefault(emptyList())
         uiState = uiState.copy(
             sessionState = session.state,
             elapsedSeconds = session.elapsedSeconds,
             pendingDurationSeconds = session.pendingDurationSeconds,
             environmentIssue = issue,
             canUndoClear = clearUndo != null,
+            favorites = favorites,
+            clips = clips,
         )
         keyboardView?.render(uiState)
     }

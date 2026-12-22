@@ -10,6 +10,7 @@ import tw.jackle.sayit.core.opencc.TraditionalChineseConverter
 import tw.jackle.sayit.core.storage.AppPreferences
 import tw.jackle.sayit.core.storage.KeyStoreVault
 import tw.jackle.sayit.core.storage.LocalRecordStore
+import tw.jackle.sayit.core.storage.SnippetStore
 import tw.jackle.sayit.core.storage.VocabularyStore
 import tw.jackle.sayit.core.sync.SyncFiles
 import tw.jackle.sayit.ui.AppController
@@ -26,6 +27,12 @@ class SayItApplication : Application() {
     lateinit var recordStore: LocalRecordStore
         private set
     lateinit var vocabularyStore: VocabularyStore
+        private set
+    lateinit var snippetStore: SnippetStore
+        private set
+    lateinit var favoriteStore: tw.jackle.sayit.core.storage.FavoriteStore
+        private set
+    lateinit var clipboardStore: tw.jackle.sayit.core.storage.ClipboardStore
         private set
     lateinit var openCc: TraditionalChineseConverter
         private set
@@ -52,6 +59,9 @@ class SayItApplication : Application() {
         vault = KeyStoreVault(this)
         recordStore = LocalRecordStore(filesDir)
         vocabularyStore = VocabularyStore(File(filesDir, "vocabulary.json"))
+        snippetStore = SnippetStore(File(filesDir, "snippets.json"))
+        favoriteStore = tw.jackle.sayit.core.storage.FavoriteStore(File(filesDir, "favorites.json"))
+        clipboardStore = tw.jackle.sayit.core.storage.ClipboardStore(File(filesDir, "clipboard.json"))
         openCc = TraditionalChineseConverter.fromAssets(this)
         groqClient = GroqTranscriptionClient()
         keyValidator = GroqKeyValidator()

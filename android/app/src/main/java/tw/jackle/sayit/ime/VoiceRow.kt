@@ -11,7 +11,7 @@ internal fun createVoiceComma(editor: Any?, text: String, selection: IntRange?, 
         VoiceComma(editor, text, selection.first + text.length)
     } else null
 
-internal val punctuation = listOf("。", "？", "！", "、")
+internal val punctuation = listOf("「", "」", "；")
 
 internal fun candidateAt(x: Float, y: Float, width: Int, height: Int, onKey: Boolean): String? =
     if (onKey) "。"

@@ -747,18 +747,19 @@ class ImeE2eTest {
                     val space = keyboard.descendants.filterIsInstance<TextView>().single { it.text.toString() == "空白" }
                     val footer = space.parent as ViewGroup
                     val bottom = footer.children.toList()
-                    assertEquals(5, bottom.size)
+                    assertEquals(6, bottom.size)
                     assertEquals(listOf("切換輸入法", "左移游標", "右移游標"),
-                        listOf(0, 1, 3).map { (bottom[it] as ImageView).contentDescription })
-                    assertEquals(space, bottom[2])
+                        listOf(0, 1, 4).map { (bottom[it] as ImageView).contentDescription })
+                    assertEquals("短語", (bottom[2] as TextView).text.toString())
+                    assertEquals(space, bottom[3])
                     assertEquals("換行", (bottom.last() as TextView).text.toString())
-                    for (icon in listOf(bottom[1], bottom[3])) {
+                    for (icon in listOf(bottom[1], bottom[4])) {
                         assertTrue(icon.isClickable && (icon as ImageView).drawable != null)
                         assertEquals((bottom[0] as ImageView).colorFilter, (icon as ImageView).colorFilter)
                     }
                     assertEquals(dp(54), bottom[0].width)
                     assertEquals(bottom[0].width, bottom[1].width)
-                    assertEquals(bottom[0].width, bottom[3].width)
+                    assertEquals(bottom[0].width, bottom[4].width)
                     bottom.zipWithNext().forEach { (a, b) -> assertTrue(a.right <= b.left) }
                     for (button in bottom) {
                         val bounds = Rect(0, 0, button.width, button.height)

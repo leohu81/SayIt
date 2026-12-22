@@ -19,6 +19,7 @@ import tw.jackle.sayit.core.storage.KeyReadResult
 import tw.jackle.sayit.core.storage.LocalRecord
 import tw.jackle.sayit.core.storage.RecordRetention
 import tw.jackle.sayit.core.storage.RecordStatistics
+import tw.jackle.sayit.core.storage.SnippetEntry
 import tw.jackle.sayit.core.storage.VocabularyEntry
 import tw.jackle.sayit.core.sync.SyncWriter
 import tw.jackle.sayit.core.text.EnhancementProvider
@@ -54,8 +55,18 @@ data class AppUiState(
     val records: List<LocalRecord> = emptyList(),
     val statistics: RecordStatistics = RecordStatistics(),
     val vocabulary: List<VocabularyEntry> = emptyList(),
+    val snippets: List<SnippetEntry> = emptyList(),
+    val favorites: List<tw.jackle.sayit.core.storage.FavoriteEntry> = emptyList(),
     val lastVoiceInsertionId: String? = null,
     val message: String? = null,
+)
+
+private data class ReloadedData(
+    val records: List<LocalRecord>,
+    val statistics: RecordStatistics,
+    val vocabulary: List<VocabularyEntry>,
+    val snippets: List<SnippetEntry>,
+    val favorites: List<tw.jackle.sayit.core.storage.FavoriteEntry>,
 )
 
 internal fun AppUiState.withShortText(prefs: AppPreferences) = copy(
@@ -114,15 +125,25 @@ class AppController(private val app: SayItApplication) {
     fun reloadDataAsync() {
         scope.launch {
             val retention = app.preferences.recordRetention
-            val (records, stats, vocab) = withContext(Dispatchers.IO) {
+            val loaded = withContext(Dispatchers.IO) {
                 app.recordStore.removeExpired(retention)
-                Triple(
-                    app.recordStore.list(retention),
-                    app.recordStore.statistics(retention),
-                    app.vocabularyStore.list(),
+                ReloadedData(
+                    records = app.recordStore.list(retention),
+                    statistics = app.recordStore.statistics(retention),
+                    vocabulary = app.vocabularyStore.list(),
+                    snippets = app.snippetStore.list(),
+                    favorites = app.favoriteStore.list(),
                 )
             }
-            _state.update { it.copy(records = records, statistics = stats, vocabulary = vocab) }
+            _state.update {
+                it.copy(
+                    records = loaded.records,
+                    statistics = loaded.statistics,
+                    vocabulary = loaded.vocabulary,
+                    snippets = loaded.snippets,
+                    favorites = loaded.favorites,
+                )
+            }
         }
     }
 
@@ -326,6 +347,75 @@ class AppController(private val app: SayItApplication) {
             }
             reloadDataAsync()
             showMessage(msg)
+        }
+    }
+
+    // ── Snippets ───────────────────────────────────────────
+
+    fun addSnippet(trigger: String, aliases: List<String>, content: String) {
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) { app.snippetStore.add(trigger, aliases, content) }
+            reloadDataAsync()
+            if (!ok) showMessage("觸發詞或別名已存在，或欄位為空")
+        }
+    }
+
+    fun updateSnippet(id: String, trigger: String, aliases: List<String>, content: String) {
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) { app.snippetStore.update(id, trigger, aliases, content) }
+            reloadDataAsync()
+            if (!ok) showMessage("觸發詞或別名已存在，或欄位為空")
+        }
+    }
+
+    fun removeSnippet(id: String) {
+        scope.launch {
+            withContext(Dispatchers.IO) { app.snippetStore.remove(id) }
+            reloadDataAsync()
+        }
+    }
+
+    fun exportSnippetsJson(): String = app.snippetStore.exportJson()
+
+    fun exportSnippetsBackupJson(): String = app.snippetStore.exportBackupJson()
+
+    fun importSnippetsJson(json: String) {
+        scope.launch {
+            val msg = withContext(Dispatchers.IO) {
+                try {
+                    val res = app.snippetStore.importJson(json)
+                    "短語匯入完成：新增 ${res.added} 筆、更新 ${res.updated} 筆、略過 ${res.skipped} 筆"
+                } catch (e: Exception) {
+                    "匯入失敗：${e.message}"
+                }
+            }
+            reloadDataAsync()
+            showMessage(msg)
+        }
+    }
+
+    // ── Favorites ───────────────────────────────────────────
+
+    fun addFavorite(title: String, description: String?, mainText: String, subText: String?) {
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) { app.favoriteStore.add(title, description, mainText, subText) }
+            reloadDataAsync()
+            if (!ok) showMessage("標題不可為空")
+        }
+    }
+
+    fun updateFavorite(id: String, title: String, description: String?, mainText: String, subText: String?) {
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) { app.favoriteStore.update(id, title, description, mainText, subText) }
+            reloadDataAsync()
+            if (!ok) showMessage("標題不可為空")
+        }
+    }
+
+    fun removeFavorite(id: String) {
+        scope.launch {
+            withContext(Dispatchers.IO) { app.favoriteStore.remove(id) }
+            reloadDataAsync()
         }
     }
 

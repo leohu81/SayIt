@@ -125,9 +125,17 @@ class MainActivity : ComponentActivity() {
                             onBack = { nav.popBackStack() },
                             onOpenTranscription = { nav.navigate("settings/transcription") },
                             onOpenKeyboard = { nav.navigate("settings/keyboard") },
+                            onOpenFavorites = { nav.navigate("settings/favorites") },
                             onOpenPrivacy = { nav.navigate("settings/privacy") },
                             onOpenGeneral = { nav.navigate("settings/general") },
                             onOpenAbout = { nav.navigate("settings/about") },
+                        )
+                    }
+                    composable("settings/favorites") {
+                        tw.jackle.sayit.ui.FavoritesSettingsScreen(
+                            state = state,
+                            controller = controller,
+                            onBack = { nav.popBackStack() },
                         )
                     }
                     composable(

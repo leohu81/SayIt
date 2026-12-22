@@ -29,6 +29,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Laptop
@@ -176,6 +178,7 @@ internal fun SettingsOverviewScreen(
     onBack: () -> Unit,
     onOpenTranscription: () -> Unit,
     onOpenKeyboard: () -> Unit,
+    onOpenFavorites: () -> Unit,
     onOpenPrivacy: () -> Unit,
     onOpenGeneral: () -> Unit,
     onOpenAbout: () -> Unit,
@@ -237,6 +240,14 @@ internal fun SettingsOverviewScreen(
                 chevron = true,
                 warning = kbWarn,
                 onClick = onOpenKeyboard,
+            )
+            HorizontalDivider(Modifier.padding(start = 52.dp), color = c.line)
+            AppRow(
+                title = "我的最愛",
+                subtitle = "管理 4x4 快速輸入卡片 (${state.favorites.size} 筆)",
+                icon = Icons.Rounded.Favorite,
+                chevron = true,
+                onClick = onOpenFavorites,
             )
         }
         Spacer(Modifier.height(16.dp))
@@ -757,4 +768,145 @@ fun AboutSettingsScreen(onBack: () -> Unit) {
             )
         }
     }
+}
+
+@Composable
+fun FavoritesSettingsScreen(
+    state: AppUiState,
+    controller: AppController,
+    onBack: () -> Unit,
+) {
+    val c = LocalSayItColors.current
+    var editing by remember { mutableStateOf<tw.jackle.sayit.core.storage.FavoriteEntry?>(null) }
+    var adding by remember { mutableStateOf(false) }
+
+    SettingsPageShell(title = "我的最愛", onBack = onBack) {
+        AppPanel {
+            AppRow(
+                title = "新增卡片",
+                subtitle = "設定卡片標題、說明、主文與副文",
+                icon = Icons.Rounded.Add,
+                chevron = true,
+                onClick = { adding = true },
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+        Text(
+            "卡片第一排顯示「標題」，第二排顯示「說明」。點擊卡片輸出「主文」，長按輸出「副文」。",
+            color = c.secondary,
+            fontSize = 13.5.sp,
+            lineHeight = 19.sp,
+            modifier = Modifier.padding(bottom = 12.dp, start = 4.dp, end = 4.dp),
+        )
+        AppPanel {
+            state.favorites.forEachIndexed { index, entry ->
+                if (index > 0) HorizontalDivider(Modifier.padding(start = 16.dp), color = c.line)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { editing = entry }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(entry.title, color = c.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        if (!entry.description.isNullOrEmpty()) {
+                            Spacer(Modifier.height(2.dp))
+                            Text("說明: ${entry.description}", color = c.secondary, fontSize = 13.sp)
+                        }
+                    }
+                    IconButton(onClick = { controller.removeFavorite(entry.id) }) {
+                        Icon(Icons.Rounded.Delete, contentDescription = "刪除", tint = c.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    if (adding) {
+        FavoriteEditorDialog(
+            initial = null,
+            onDismiss = { adding = false },
+            onSave = { title, description, mainText, subText ->
+                controller.addFavorite(title, description, mainText, subText)
+                adding = false
+            },
+        )
+    }
+
+    editing?.let { item ->
+        FavoriteEditorDialog(
+            initial = item,
+            onDismiss = { editing = null },
+            onSave = { title, description, mainText, subText ->
+                controller.updateFavorite(item.id, title, description, mainText, subText)
+                editing = null
+            },
+        )
+    }
+}
+
+@Composable
+private fun FavoriteEditorDialog(
+    initial: tw.jackle.sayit.core.storage.FavoriteEntry?,
+    onDismiss: () -> Unit,
+    onSave: (title: String, description: String?, mainText: String, subText: String?) -> Unit,
+) {
+    var title by remember { mutableStateOf(initial?.title ?: "") }
+    var description by remember { mutableStateOf(initial?.description ?: "") }
+    var mainText by remember { mutableStateOf(initial?.mainText ?: "") }
+    var subText by remember { mutableStateOf(initial?.subText ?: "") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "新增我的最愛" else "編輯我的最愛") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("標題 (必要，顯示在第一排)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("說明 (選填，顯示在第二排)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = mainText,
+                    onValueChange = { mainText = it },
+                    label = { Text("主文 (選填，點擊輸出；留空則同標題)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = subText,
+                    onValueChange = { subText = it },
+                    label = { Text("副文 (選填，長按輸出)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(title, description, mainText, subText) },
+                enabled = title.trim().isNotEmpty(),
+            ) {
+                Text("儲存")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        },
+    )
 }

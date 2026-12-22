@@ -32,7 +32,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Book
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.FileDownload
@@ -64,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import tw.jackle.sayit.core.storage.LocalRecord
 import tw.jackle.sayit.core.storage.RecordRetention
+import tw.jackle.sayit.core.storage.SnippetEntry
 import tw.jackle.sayit.core.storage.VocabularySource
 import tw.jackle.sayit.core.text.EnhancementProvider
 import tw.jackle.sayit.ui.theme.AppEmpty
@@ -120,7 +123,7 @@ fun HomeScreen(
                 }
             }
             Spacer(Modifier.height(10.dp))
-            AppSegments(listOf("記錄", "詞庫"), tab, onSelect = { tab = it })
+            AppSegments(listOf("記錄", "詞庫", "短語"), tab, onSelect = { tab = it })
             Spacer(Modifier.height(16.dp))
             SyncReminder(controller, onSync)
         }
@@ -133,8 +136,10 @@ fun HomeScreen(
                 onOpenPrivacySettings = onOpenPrivacySettings,
                 onOpenRecord = onOpenRecord,
             )
-        } else {
+        } else if (tab == 1) {
             DictionaryTab(state = state, controller = controller)
+        } else {
+            SnippetsTab(state = state, controller = controller)
         }
     }
 }
@@ -551,4 +556,255 @@ private fun DictionaryTab(
 
         item { Spacer(Modifier.height(16.dp)) }
     }
+}
+
+@Composable
+private fun SnippetsTab(
+    state: AppUiState,
+    controller: AppController,
+) {
+    val c = LocalSayItColors.current
+    val context = LocalContext.current
+    var query by remember { mutableStateOf("") }
+    var showEditor by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<SnippetEntry?>(null) }
+    var deleting by remember { mutableStateOf<SnippetEntry?>(null) }
+
+    var exportAsBackup by remember { mutableStateOf(false) }
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val json = if (exportAsBackup) {
+                    controller.exportSnippetsBackupJson()
+                } else {
+                    controller.exportSnippetsJson()
+                }
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(json.toByteArray(Charsets.UTF_8))
+                }
+                controller.showMessage(if (exportAsBackup) "短語備份已匯出" else "短語已匯出")
+            }.onFailure { controller.showMessage("匯出失敗：${it.message}") }
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val content = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.readText().orEmpty()
+                controller.importSnippetsJson(content)
+            }.onFailure { controller.showMessage("讀取失敗：${it.message}") }
+        }
+    }
+
+    val filtered = state.snippets.filter { entry ->
+        query.isBlank() ||
+            entry.trigger.contains(query, ignoreCase = true) ||
+            entry.aliases.any { it.contains(query, ignoreCase = true) } ||
+            entry.content.contains(query, ignoreCase = true)
+    }
+
+    LazyColumn(
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 20.dp),
+    ) {
+        item {
+            AppPrimaryButton("新增短語") {
+                editing = null
+                showEditor = true
+            }
+            Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                TextButton(onClick = { importLauncher.launch(arrayOf("application/json", "*/*")) }) {
+                    Icon(Icons.Rounded.FileDownload, null, Modifier.size(18.dp), tint = c.secondary)
+                    Spacer(Modifier.width(4.dp))
+                    Text("匯入 JSON", color = c.secondary, fontSize = 13.sp)
+                }
+                if (state.snippets.isNotEmpty()) {
+                    Row {
+                        TextButton(onClick = {
+                            exportAsBackup = false
+                            exportLauncher.launch("sayit-snippets.json")
+                        }) { Text("匯出 JSON") }
+                        TextButton(onClick = {
+                            exportAsBackup = true
+                            exportLauncher.launch("sayit-snippets-backup.json")
+                        }) { Text("匯出備份") }
+                    }
+                }
+            }
+        }
+
+        if (state.snippets.isNotEmpty()) {
+            item {
+                OutlinedTextField(
+                    shape = AppFieldShape,
+                    colors = appFieldColors(),
+                    value = query,
+                    onValueChange = { query = it },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    placeholder = { Text("搜尋短語（共 ${state.snippets.size} 筆）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        if (filtered.isEmpty()) {
+            item {
+                AppEmpty(
+                    icon = Icons.Rounded.ContentPaste,
+                    title = if (state.snippets.isEmpty()) "先加入一筆短語" else "找不到符合的短語",
+                    subtitle = "在鍵盤按「短語」說出觸發詞，就會插入預填內容。\n例如說「我的地址」，插入你先填好的地址。",
+                )
+            }
+        } else {
+            item {
+                AppPanel {
+                    filtered.forEachIndexed { idx, entry ->
+                        if (idx > 0) HorizontalDivider(color = c.line)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(entry.trigger, color = c.ink, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
+                                if (entry.aliases.isNotEmpty()) {
+                                    Text(
+                                        "別名：${entry.aliases.joinToString("、")}",
+                                        color = c.secondary,
+                                        fontSize = 12.5.sp,
+                                    )
+                                }
+                                Text(
+                                    entry.content,
+                                    color = c.secondary,
+                                    fontSize = 13.5.sp,
+                                    lineHeight = 19.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            IconButton(onClick = {
+                                editing = entry
+                                showEditor = true
+                            }) {
+                                Icon(Icons.Rounded.Edit, contentDescription = "編輯短語", tint = c.secondary)
+                            }
+                            IconButton(onClick = { deleting = entry }) {
+                                Icon(Icons.Rounded.Delete, contentDescription = "刪除短語", tint = c.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+
+    if (showEditor) {
+        SnippetEditorDialog(
+            initial = editing,
+            onDismiss = { showEditor = false },
+            onSave = { trigger, aliases, content ->
+                val current = editing
+                if (current == null) {
+                    controller.addSnippet(trigger, aliases, content)
+                } else {
+                    controller.updateSnippet(current.id, trigger, aliases, content)
+                }
+                showEditor = false
+            },
+        )
+    }
+
+    deleting?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("刪除這筆短語？") },
+            text = { Text("「${entry.trigger}」刪除後無法復原。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    controller.removeSnippet(entry.id)
+                    deleting = null
+                }) { Text("刪除", color = c.danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleting = null }) { Text("取消") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SnippetEditorDialog(
+    initial: SnippetEntry?,
+    onDismiss: () -> Unit,
+    onSave: (trigger: String, aliases: List<String>, content: String) -> Unit,
+) {
+    var trigger by remember(initial?.id) { mutableStateOf(initial?.trigger.orEmpty()) }
+    var aliasesText by remember(initial?.id) { mutableStateOf(initial?.aliases?.joinToString("、").orEmpty()) }
+    var content by remember(initial?.id) { mutableStateOf(initial?.content.orEmpty()) }
+    val canSave = trigger.isNotBlank() && content.isNotBlank()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "新增短語" else "編輯短語") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    shape = AppFieldShape,
+                    colors = appFieldColors(),
+                    value = trigger,
+                    onValueChange = { trigger = it },
+                    label = { Text("觸發詞") },
+                    placeholder = { Text("例如：我的地址") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    shape = AppFieldShape,
+                    colors = appFieldColors(),
+                    value = aliasesText,
+                    onValueChange = { aliasesText = it },
+                    label = { Text("別名（選填）") },
+                    placeholder = { Text("多個用、分隔") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    shape = AppFieldShape,
+                    colors = appFieldColors(),
+                    value = content,
+                    onValueChange = { content = it },
+                    label = { Text("內容") },
+                    placeholder = { Text("說出觸發詞時插入的文字") },
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = canSave,
+                onClick = {
+                    val aliases = aliasesText.split(Regex("[,，、]"))
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                    onSave(trigger, aliases, content)
+                },
+            ) { Text("儲存") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
 }

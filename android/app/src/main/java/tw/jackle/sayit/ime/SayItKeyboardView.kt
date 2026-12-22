@@ -34,10 +34,12 @@ import tw.jackle.sayit.ui.syncReminderText
 import tw.jackle.sayit.core.session.RecordingSession
 import tw.jackle.sayit.core.session.SessionFailure
 import tw.jackle.sayit.core.session.SessionState
+import tw.jackle.sayit.core.storage.ClipboardEntry
 import tw.jackle.sayit.core.storage.EnvironmentIssue
+import tw.jackle.sayit.core.storage.FavoriteEntry
 import tw.jackle.sayit.core.text.EnhancementProvider
 
-enum class KeyboardMode { VOICE, TYPING }
+enum class KeyboardMode { VOICE, TYPING, FAVORITES, CLIPBOARD }
 enum class TypingSubTab { ABC, SYMBOLS }
 
 sealed class ConsentPrompt {
@@ -58,6 +60,8 @@ data class KeyboardUiState(
     val actionLabel: String = "換行",
     val canUndoClear: Boolean = false,
     val isEnhancingPhase: Boolean = false,
+    val favorites: List<FavoriteEntry> = emptyList(),
+    val clips: List<ClipboardEntry> = emptyList(),
 )
 
 interface KeyboardCallbacks {
@@ -66,6 +70,7 @@ interface KeyboardCallbacks {
     fun onToggleMode(mode: KeyboardMode)
     fun onSelectTypingTab(tab: TypingSubTab)
     fun onMicCapsuleTap()
+    fun onMicCapsuleLongPress()
     fun onCancelTap()
     fun onUpdateGroqKey()
     fun onRetryPendingTap()
@@ -84,11 +89,22 @@ interface KeyboardCallbacks {
     fun onImeAction()
     fun onSwitchIme()
     fun onToggleShift()
+    fun onSelectAll()
+    fun onCopy()
+    fun onPaste()
+    fun onOpenSettings()
+    fun onFavoriteItemTap(entry: FavoriteEntry)
+    fun onFavoriteItemLongPress(entry: FavoriteEntry)
+    fun onClipboardItemTap(entry: ClipboardEntry)
+    fun onClipboardClearAll()
+    fun onClipboardTogglePin(entry: ClipboardEntry)
 }
 
 /**
  * 原生 Android 雙模式鍵盤面板（語音頁 ＋ ABC／123打字頁），
  * 色票、比例與操作語意對齊 SayIt iOS v2 鍵盤。
+ * 新增：頂端功能列（剪貼簿／我的最愛／設定／復原重做）、常用標點列、
+ * 我的最愛 4x4 卡片網格、剪貼簿歷史列表。
  */
 class SayItKeyboardView(
     context: Context,
@@ -106,6 +122,9 @@ class SayItKeyboardView(
     private val brandIcon = ImageView(context)
     private val recordingTime = TextView(context)
     private val statusLabel = TextView(context)
+    private val selectAllBtn = TextView(context)
+    private val copyBtn = TextView(context)
+    private val pasteBtn = TextView(context)
     private val readyBar = LinearLayout(context)
     private val readyInsertBtn = TextView(context)
     private val readyDismissBtn = ImageView(context)
@@ -159,6 +178,41 @@ class SayItKeyboardView(
     private val voiceSpaceBtn = TextView(context)
     private val voiceReturnBtn = TextView(context)
 
+    // Top action row (圖 1 第一排)
+    private val topActionRow = LinearLayout(context)
+    private val clipActionBtn = TextView(context)
+    private val favActionBtn = TextView(context)
+    private val settingsActionBtn = TextView(context)
+    private val undoRedoActionBtn = TextView(context)
+
+    // Punctuation row (圖 1 第二排：8 個常用標點)
+    private val puncRow = LinearLayout(context)
+    private val puncMarks = listOf("?", "!", "\\", ":", "\"", "/", ",", ".").map { mark ->
+        TextView(context).apply {
+            text = mark
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            setTypeface(null, Typeface.BOLD)
+            setOnClickListener { callbacks.onCommitText(mark) }
+        }
+    }
+
+    // Main action row (圖 1 第三排：常用短語 | 開始說話 | 刪除)
+    private val mainActionRow = LinearLayout(context)
+    private val snippetActionBtn = TextView(context)
+    private val speakActionBtn = LinearLayout(context)
+    private val speakMicIcon = ImageView(context)
+    private val speakLabel = TextView(context)
+    private val deleteActionBtn = TextView(context)
+
+    // Favorites panel (圖 2)
+    private val favoritesContainer = LinearLayout(context)
+    private val favGrid = LinearLayout(context)
+
+    // Clipboard panel (圖 3)
+    private val clipboardContainer = LinearLayout(context)
+    private val clipListView = LinearLayout(context)
+
     // Typing panel
     private val typingContainer = LinearLayout(context)
     private val typingTabRow = LinearLayout(context)
@@ -174,7 +228,6 @@ class SayItKeyboardView(
         val visible = Rect()
         if (!getLocalVisibleRect(visible)) return@Runnable cancelPeriod()
         val w = minOf(touchSize * punctuation.size, visible.width())
-        // 膠囊和句號同層，以最高的膠囊為基準，上下都留出淨空。
         val gap = ceil(6 * resources.displayMetrics.density).toInt()
         val top = key.top + centerCapsule.top - period.top - gap
         val bottom = key.top + centerCapsule.bottom - period.top + gap
@@ -216,11 +269,18 @@ class SayItKeyboardView(
             insets
         }
         buildHeader()
+        buildTopActionRow()
+        buildPunctuationRow()
+        buildMainActionRow()
         buildVoicePanel()
+        buildFavoritesPanel()
+        buildClipboardPanel()
         buildTypingPanel()
 
         bodyFrame.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, 0)
         bodyFrame.addView(voiceContainer, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        bodyFrame.addView(favoritesContainer, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        bodyFrame.addView(clipboardContainer, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         bodyFrame.addView(typingContainer, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         syncRow.gravity = Gravity.CENTER_VERTICAL
         syncRow.setPadding(dp(10), dp(4), dp(10), dp(4))
@@ -233,7 +293,6 @@ class SayItKeyboardView(
         keepKey.textSize = 12f
         keepKey.gravity = Gravity.CENTER
         syncRow.addView(keepKey, LayoutParams(dp(88), touchSize))
-        // 橫向或多出待插入／同步列時，保留觸控面積，超出的列可捲動。
         val rows = LinearLayout(context).apply {
             orientation = VERTICAL
             addView(headerRow)
@@ -278,70 +337,31 @@ class SayItKeyboardView(
         lastState = state
         renderHeader(state)
         syncRow.visibility = if (state.mode == KeyboardMode.VOICE && syncMessage.text.isNotEmpty()) VISIBLE else GONE
-        if (state.mode == KeyboardMode.VOICE) {
-            voiceContainer.visibility = VISIBLE
-            typingContainer.visibility = GONE
-            renderVoicePanel(state)
-            val card = cardContainer.visibility == VISIBLE
-            voiceReturnBtn.background = keyBackground(if (card) palette.function else palette.primary)
-            voiceReturnBtn.setTextColor(if (card) palette.functionInk else palette.primaryInk)
-        } else {
-            voiceContainer.visibility = GONE
-            typingContainer.visibility = VISIBLE
-            renderTypingPanel(state)
+
+        // 頂端功能列、標點列、主操作列只顯示在語音頁的「閒置」狀態；
+        // 錄音／轉文字時改顯示原本的全形標點列與中央膠囊列。
+        val inVoice = state.mode == KeyboardMode.VOICE
+        val recording = state.sessionState == SessionState.Recording || state.sessionState == SessionState.Transcribing
+        val showNewRows = inVoice && !recording
+        topActionRow.visibility = if (showNewRows) VISIBLE else GONE
+        puncRow.visibility = if (showNewRows) VISIBLE else GONE
+        mainActionRow.visibility = if (showNewRows) VISIBLE else GONE
+
+        voiceContainer.visibility = if (inVoice) VISIBLE else GONE
+        favoritesContainer.visibility = if (state.mode == KeyboardMode.FAVORITES) VISIBLE else GONE
+        clipboardContainer.visibility = if (state.mode == KeyboardMode.CLIPBOARD) VISIBLE else GONE
+        typingContainer.visibility = if (state.mode == KeyboardMode.TYPING) VISIBLE else GONE
+
+        when (state.mode) {
+            KeyboardMode.VOICE -> renderVoicePanel(state)
+            KeyboardMode.FAVORITES -> renderFavoritesPanel(state)
+            KeyboardMode.CLIPBOARD -> renderClipboardPanel(state)
+            KeyboardMode.TYPING -> renderTypingPanel(state)
         }
         if (!period.isEnabled || !period.isShown) cancelPeriod()
     }
 
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val width = MeasureSpec.getSize(widthMeasureSpec)
-        val available = width - voiceContainer.paddingLeft - voiceContainer.paddingRight
-        val diameter = (available / 6).coerceIn(touchSize, dp(58))
-        for (button in listOf(leftRoundBtn, period, rightRoundBtn)) {
-            button.layoutParams.width = diameter
-            button.layoutParams.height = diameter
-        }
-        val gap = (leftRoundBtn.layoutParams as LayoutParams).marginEnd
-        val capsuleWidth = minOf(dp(200), available - 3 * (diameter + gap))
-        centerCapsule.layoutParams.width = capsuleWidth
-        fitCapsule(capsuleWidth - centerCapsule.paddingLeft - centerCapsule.paddingRight)
-        val metrics = resources.displayMetrics
-        val screen = metrics.heightPixels
-        // 高度上限只用在直向；橫向時螢幕很矮，套四成會把下面幾排鍵擠到要捲動，維持原本高度。
-        val landscape = metrics.widthPixels > screen
-        val compact = !landscape && screen < 700 * metrics.density
-        // 提示列平時是一排標點鍵，至少 36dp 才好按；小螢幕語音頁為此把上限放寬 14dp（使用者 2026-12-17 選「加高一點」）。
-        val punctuationRoom = if (compact && typingContainer.visibility != VISIBLE) dp(14) else 0
-        val limit = if (landscape) Int.MAX_VALUE / 2 else keyboardHeightLimit(screen, metrics.density) + punctuationRoom
-        val minimumRow = ceil(44 * metrics.density).toInt()
-        // 頂列、刪除與底列保持 48dp，先收掉提示列與留白，再縮其餘兩列。
-        val hint = dp(36)
-        val footer = if (compact) touchSize else touchSize + dp(6)
-        voiceBottomRow.layoutParams.height = footer
-        val minimum = if (typingContainer.visibility == VISIBLE) {
-            2 * (minimumRow + touchSize)
-        } else {
-            hint + centerCapsule.layoutParams.height + footer
-        }
-        val body = (limit - paddingBottom - touchSize).coerceIn(minimum, 4 * touchSize + dp(30))
-        // 長文卡片依內容量高，避免放大字體後把同意或重送操作擠出卡片。
-        cardContainer.minimumHeight = body - footer - dp(4)
-        bodyFrame.layoutParams.height = if (voiceContainer.visibility == VISIBLE && cardContainer.visibility == VISIBLE) {
-            LayoutParams.WRAP_CONTENT
-        } else {
-            body
-        }
-        if (typingContainer.visibility == VISIBLE) {
-            for (i in listOf(2, 3)) {
-                val params = typingKeysContainer.getChildAt(i).layoutParams as LayoutParams
-                params.height = maxOf(touchSize, body / 4)
-                params.weight = 0f
-            }
-        }
-        hintRow.layoutParams.height = if (compact) hint else maxOf(hint, dp(30) + (body - 4 * touchSize) / 2)
-        val spec = if (compact) MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST) else heightMeasureSpec
-        super.onMeasure(widthMeasureSpec, spec)
-    }
+    // ── 頂端 Header ──────────────────────────────────────────
 
     private fun buildHeader() {
         headerRow.orientation = HORIZONTAL
@@ -354,9 +374,8 @@ class SayItKeyboardView(
         brandIcon.clipToOutline = true
         brandIcon.layoutParams = LayoutParams(dp(28), dp(28))
 
-        statusLabel.layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+        statusLabel.layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
             marginStart = dp(8)
-            marginEnd = dp(8)
         }
         recordingTime.textSize = 15f
         recordingTime.typeface = Typeface.DEFAULT_BOLD
@@ -368,7 +387,24 @@ class SayItKeyboardView(
         statusLabel.maxLines = 1
         statusLabel.ellipsize = TextUtils.TruncateAt.END
 
-        // 待插入文字獨佔一列，打字時仍可操作。
+        // 全選 / 複製 / 貼上 按鈕（圖 1 頂端右側）：採「權重」分配（每個 2f，比切換群 1f 更寬＝2 倍寬）。
+        // 整列右側全用權重瓜分剩餘空間，任何螢幕寬度都不會溢出裁切，故 語音/打字 永遠顯示得出來。
+        selectAllBtn.text = "全選"
+        copyBtn.text = "複製"
+        pasteBtn.text = "貼上"
+        for (btn in listOf(selectAllBtn, copyBtn, pasteBtn)) {
+            btn.gravity = Gravity.CENTER
+            btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            btn.setTypeface(null, Typeface.BOLD)
+            btn.setPadding(dp(4), 0, dp(4), 0)
+            btn.layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 2f).apply {
+                marginStart = dp(3); marginEnd = dp(3)
+            }
+        }
+        selectAllBtn.setOnClickListener { callbacks.onSelectAll() }
+        copyBtn.setOnClickListener { callbacks.onCopy() }
+        pasteBtn.setOnClickListener { callbacks.onPaste() }
+
         readyBar.orientation = HORIZONTAL
         readyBar.gravity = Gravity.CENTER_VERTICAL
         readyBar.visibility = GONE
@@ -393,129 +429,164 @@ class SayItKeyboardView(
         readyBar.addView(readyInsertBtn)
         readyBar.addView(readyDismissBtn)
 
-        // Mode toggle capsule
+        // Mode toggle（語音／打字）：固定寬度（dp88），固定在右側，任何螢幕都不裁切
         modeToggle.orientation = HORIZONTAL
-        modeToggle.gravity = Gravity.CENTER_VERTICAL
-        modeToggle.layoutParams = LayoutParams(2 * touchSize + 2 * dp(3), touchSize)
+        modeToggle.gravity = Gravity.CENTER
+        modeToggle.layoutParams = LayoutParams(dp(88), touchSize).apply {
+            marginStart = dp(3); marginEnd = dp(3)
+        }
+        modeToggle.setPadding(dp(3), 0, dp(3), 0)
 
         voiceToggleBtn.text = "語音"
         voiceToggleBtn.gravity = Gravity.CENTER
-        voiceToggleBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
         voiceToggleBtn.layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
         voiceToggleBtn.setOnClickListener { callbacks.onToggleMode(KeyboardMode.VOICE) }
 
         typingToggleBtn.text = "打字"
         typingToggleBtn.gravity = Gravity.CENTER
-        typingToggleBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
         typingToggleBtn.layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
         typingToggleBtn.setOnClickListener { callbacks.onToggleMode(KeyboardMode.TYPING) }
 
+        // 兩個分頁要加進 modeToggle，否則該容器是空的（顯示為一片黑）
         modeToggle.addView(voiceToggleBtn)
         modeToggle.addView(typingToggleBtn)
 
+        // 左端：語音模式顯示品牌＋SayIt；打字模式最左端顯示 ABC／123 切換。
+        // 中段加一個可伸縮空白把工具群（全選／複製／貼上＋切換）推到右側，兩種模式位置一致。
+        val headerSpacer = View(context).apply {
+            layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f)
+        }
+        headerRow.addView(typingTabRow)
         headerRow.addView(brandIcon)
         headerRow.addView(statusLabel)
-        headerRow.addView(typingTabRow)
+        headerRow.addView(headerSpacer)
+        headerRow.addView(selectAllBtn)
+        headerRow.addView(copyBtn)
+        headerRow.addView(pasteBtn)
         headerRow.addView(modeToggle)
     }
 
-    private fun fitCapsule(width: Int) {
-        val textWidth = ceil(capsuleText.paint.measureText(capsuleText.text.toString())).toInt()
-        val gap = capsuleText.compoundDrawablePadding
-        if (waveformView.visibility == VISIBLE) {
-            val waveGap = (waveformView.layoutParams as LayoutParams).marginEnd
-            val fit = recordingFit(width - textWidth - waveGap, arrow.intrinsicWidth + gap, resources.displayMetrics.density)
-            waveformView.barCount = fit.bars
-            val icon = if (fit.arrow) arrow else null
-            if (capsuleText.compoundDrawables[0] !== icon) {
-                capsuleText.setCompoundDrawablesWithIntrinsicBounds(icon, null, null, null)
+    // ── 頂端功能列（圖 1 第一排）────────────────────────────
+
+    private fun buildTopActionRow() {
+        topActionRow.orientation = HORIZONTAL
+        topActionRow.gravity = Gravity.CENTER_VERTICAL
+        topActionRow.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, touchSize).apply {
+            topMargin = dp(4)
+        }
+        topActionRow.setPadding(dp(6), 0, dp(6), 0)
+
+        clipActionBtn.text = "剪貼簿"
+        favActionBtn.text = "我的最愛"
+        settingsActionBtn.text = "設定"
+        undoRedoActionBtn.text = "復原/重做"
+
+        for (btn in listOf(clipActionBtn, favActionBtn, settingsActionBtn, undoRedoActionBtn)) {
+            btn.gravity = Gravity.CENTER
+            btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            btn.setTypeface(null, Typeface.BOLD)
+            btn.setPadding(dp(6), 0, dp(6), 0)
+            btn.layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
+                marginStart = dp(3); marginEnd = dp(3)
             }
-            capsuleText.visibility = VISIBLE
-        } else {
-            val icon = if (micIcon.visibility == VISIBLE) micIcon else capsuleSpinner
-            val fits = fitsCaption(width, icon.layoutParams.width, gap, textWidth)
-            capsuleText.visibility = if (fits) VISIBLE else GONE
-            (icon.layoutParams as LayoutParams).marginEnd = if (fits) gap else 0
+        }
+
+        clipActionBtn.setOnClickListener { callbacks.onToggleMode(KeyboardMode.CLIPBOARD) }
+        favActionBtn.setOnClickListener { callbacks.onToggleMode(KeyboardMode.FAVORITES) }
+        settingsActionBtn.setOnClickListener { callbacks.onOpenSettings() }
+        undoRedoActionBtn.setOnClickListener { callbacks.onClearOrUndo() }
+
+        topActionRow.addView(clipActionBtn)
+        topActionRow.addView(favActionBtn)
+        topActionRow.addView(settingsActionBtn)
+        topActionRow.addView(undoRedoActionBtn)
+    }
+
+    // ── 常用標點列（圖 1 第二排）────────────────────────────
+
+    private fun buildPunctuationRow() {
+        puncRow.orientation = HORIZONTAL
+        puncRow.gravity = Gravity.CENTER_VERTICAL
+        puncRow.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, touchSize)
+        puncRow.setPadding(dp(6), 0, dp(6), 0)
+
+        puncMarks.forEachIndexed { i, mark ->
+            mark.layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
+                marginStart = dp(3); marginEnd = dp(3)
+            }
+            puncRow.addView(mark)
         }
     }
 
-    private fun TextView.centerMark(label: String) {
-        includeFontPadding = false
-        val ink = Rect()
-        paint.getTextBounds(label, 0, 1, ink)
-        val dx = (paint.measureText(label) / 2 - ink.exactCenterX()).roundToInt()
-        val dy = ((paint.ascent() + paint.descent()) / 2 - ink.exactCenterY()).roundToInt()
-        setPadding(dx, dy, -dx, -dy)
-    }
+    // ── 主操作列（圖 1 第三排：常用短語 | 開始說話 | 刪除）──
 
-    private fun isOnPeriod() = finger.x >= 0 && finger.x < period.width && finger.y >= 0 && finger.y < period.height
+    private fun buildMainActionRow() {
+        mainActionRow.orientation = HORIZONTAL
+        mainActionRow.gravity = Gravity.CENTER_VERTICAL
+        mainActionRow.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, touchSize + dp(4))
+        mainActionRow.setPadding(dp(6), 0, dp(6), 0)
 
-    private fun highlight(menu: LinearLayout): String? {
-        val mark = candidateAt(finger.x + periodBounds.left - menu.left, finger.y + periodBounds.top - menu.top,
-            menu.width, menu.height, isOnPeriod())
-        punctuation.forEachIndexed { index, symbol ->
-            val item = menu.getChildAt(index)
-            val selected = symbol == mark
-            (item.background as GradientDrawable).setColor(if (selected) KeyboardPalette.Light.primaryInk else Color.TRANSPARENT)
-            val ink = if (selected) KeyboardPalette.Light.primary else KeyboardPalette.Light.primaryInk
-            (item as TextView).setTextColor(ink)
+        // 常用短語
+        snippetActionBtn.text = "常用短語"
+        snippetActionBtn.gravity = Gravity.CENTER
+        snippetActionBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        snippetActionBtn.setTypeface(null, Typeface.BOLD)
+        snippetActionBtn.layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
+            marginStart = dp(3); marginEnd = dp(3)
         }
-        return mark
-    }
-
-    fun cancelPeriod() {
-        modeToggle.visibility = VISIBLE
-        if (hintRow.visibility == INVISIBLE) hintRow.visibility = VISIBLE
-        handler.removeCallbacks(showCandidates)
-        candidates?.let { overlay.remove(it) }
-        candidates = null
-        period.isPressed = false
-        period.parent?.requestDisallowInterceptTouchEvent(false)
-    }
-
-    override fun onDetachedFromWindow() {
-        cancelPeriod()
-        super.onDetachedFromWindow()
-    }
-
-    private fun buildPeriod() {
-        period.contentDescription = "句號"
-        period.layoutParams = LayoutParams(0, 0).apply { marginEnd = dp(10) }
-        period.setOnClickListener { if (period.isEnabled) callbacks.onPeriod() }
-        for ((index, name) in listOf("問號", "驚嘆號", "頓號").withIndex()) {
-            ViewCompat.addAccessibilityAction(period, "輸入$name") { view, _ ->
-                if (view.isEnabled) callbacks.onCommitText(punctuation[index + 1])
-                view.isEnabled
-            }
-        }
-        period.setOnTouchListener { view, event ->
-            finger.set(event.x, event.y)
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    view.isPressed = true
-                    view.parent.requestDisallowInterceptTouchEvent(true)
-                    handler.postAtTime(showCandidates, event.downTime + 400)
-                }
-                MotionEvent.ACTION_MOVE -> candidates?.let { highlight(it) }
-                MotionEvent.ACTION_CANCEL -> cancelPeriod()
-                MotionEvent.ACTION_UP -> if (view.isPressed) {
-                    val menu = candidates
-                    val mark = menu?.let { highlight(it) }
-                    cancelPeriod()
-                    if (menu == null) {
-                        if (isOnPeriod()) view.performClick()
-                    } else if (mark != null) callbacks.onCommitText(mark)
-                }
-            }
+        snippetActionBtn.setOnClickListener { callbacks.onMicCapsuleTap() }
+        snippetActionBtn.setOnLongClickListener {
+            // 長按常用短語 → 短語錄音模式
             true
         }
+
+        // 開始說話（與其他排外觀一致的矩形按鈕，非膠囊）
+        speakActionBtn.orientation = HORIZONTAL
+        speakActionBtn.gravity = Gravity.CENTER
+        speakActionBtn.layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 2.2f).apply {
+            marginStart = dp(3); marginEnd = dp(3)
+        }
+        speakMicIcon.setImageResource(R.drawable.ic_kb_mic)
+        speakMicIcon.scaleType = ImageView.ScaleType.CENTER_INSIDE
+        speakMicIcon.layoutParams = LayoutParams(dp(20), dp(20))
+        speakLabel.text = "開始說話"
+        speakLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        speakLabel.setTypeface(null, Typeface.BOLD)
+        speakLabel.gravity = Gravity.CENTER
+        speakLabel.layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            marginStart = dp(6)
+        }
+        speakActionBtn.addView(speakMicIcon)
+        speakActionBtn.addView(speakLabel)
+        speakActionBtn.setOnClickListener { callbacks.onMicCapsuleTap() }
+        speakActionBtn.setOnLongClickListener {
+            callbacks.onMicCapsuleLongPress()
+            true
+        }
+
+        // 刪除
+        deleteActionBtn.text = "刪除 ⌫"
+        deleteActionBtn.gravity = Gravity.CENTER
+        deleteActionBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        deleteActionBtn.setTypeface(null, Typeface.BOLD)
+        deleteActionBtn.layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
+            marginStart = dp(3); marginEnd = dp(3)
+        }
+        deleteActionBtn.setOnClickListener { callbacks.onBackspace() }
+
+        mainActionRow.addView(snippetActionBtn)
+        mainActionRow.addView(speakActionBtn)
+        mainActionRow.addView(deleteActionBtn)
     }
+
+    // ── 語音面板（保留原本的 hintRow、voiceMainRow、cardContainer、voiceBottomRow）──
 
     private fun buildVoicePanel() {
         voiceContainer.orientation = VERTICAL
         voiceContainer.setPadding(dp(6), 0, dp(6), 0)
+        voiceContainer.visibility = GONE
 
-        // Hint line
+        // hintRow: 錄音時間、提示文字、原 7 個全形標點、全刪/復原
         voiceHintLabel.gravity = Gravity.CENTER
         voiceHintLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
         voiceHintLabel.maxLines = 1
@@ -528,7 +599,7 @@ class SayItKeyboardView(
             for (key in voiceMarks + clearKey) addView(key, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         }
 
-        // Main capsule row
+        // voiceMainRow: 逗號、句號（選單）、中心膠囊（開始說話/送出）、刪除
         voiceMainRow.orientation = HORIZONTAL
         voiceMainRow.gravity = Gravity.CENTER
         voiceMainRow.layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
@@ -587,7 +658,7 @@ class SayItKeyboardView(
         voiceMainRow.addView(centerCapsule)
         voiceMainRow.addView(rightRoundBtn)
 
-        // Overlay card container (consent / environment issue / pending retry / error)
+        // cardContainer (consent / environment issue / pending retry / error)
         cardContainer.orientation = VERTICAL
         cardContainer.gravity = Gravity.CENTER_VERTICAL
         cardContainer.visibility = GONE
@@ -597,7 +668,7 @@ class SayItKeyboardView(
             bottomMargin = dp(2)
         }
 
-        // Bottom row
+        // voiceBottomRow: 地球、左移、空白、右移、前往
         voiceBottomRow.orientation = HORIZONTAL
         voiceBottomRow.gravity = Gravity.CENTER_VERTICAL
         voiceBottomRow.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, touchSize)
@@ -626,11 +697,54 @@ class SayItKeyboardView(
         voiceBottomRow.addView(voiceRight)
         voiceBottomRow.addView(voiceReturnBtn)
 
+        // 組合：
+        // 閒置時顯示「頂端功能列＋常用標點列＋主操作列」（圖 1 三列）＋底列；
+        // 錄音／轉文字時切回「全形標點列＋中央膠囊列」。
+        voiceContainer.addView(topActionRow)
+        voiceContainer.addView(puncRow)
+        voiceContainer.addView(mainActionRow)
         voiceContainer.addView(hintRow)
         voiceContainer.addView(voiceMainRow)
         voiceContainer.addView(cardContainer)
         voiceContainer.addView(voiceBottomRow)
     }
+
+    // ── 我的最愛面板（圖 2：僅 4x4 卡片網格）──────────────
+
+    private fun buildFavoritesPanel() {
+        favoritesContainer.orientation = VERTICAL
+        favoritesContainer.visibility = GONE
+        favoritesContainer.setPadding(dp(6), dp(6), dp(6), dp(6))
+
+        favGrid.orientation = VERTICAL
+        // 卡片固定高度，多則以捲動呈現
+        val favScroll = ScrollView(context)
+        favScroll.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        favScroll.isVerticalScrollBarEnabled = true
+        favGrid.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        favScroll.addView(favGrid)
+
+        favoritesContainer.addView(favScroll)
+    }
+
+    // ── 剪貼簿面板（圖 3：僅可捲動清單，無頂端工具列）─────
+
+    private fun buildClipboardPanel() {
+        clipboardContainer.orientation = VERTICAL
+        clipboardContainer.visibility = GONE
+        clipboardContainer.setPadding(dp(6), dp(6), dp(6), dp(6))
+
+        // 清單可上下捲動，佔滿整個面板空間
+        clipListView.orientation = VERTICAL
+        clipListView.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+
+        val clipScroll = ScrollView(context)
+        clipScroll.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        clipScroll.addView(clipListView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        clipboardContainer.addView(clipScroll)
+    }
+
+    // ── 打字面板（保留原本的 QWERTY / 123）────────────────
 
     private fun buildTypingPanel() {
         typingContainer.orientation = VERTICAL
@@ -639,13 +753,15 @@ class SayItKeyboardView(
 
         typingTabRow.orientation = HORIZONTAL
         typingTabRow.gravity = Gravity.CENTER_VERTICAL
-        typingTabRow.layoutParams = LayoutParams(0, touchSize, 1f)
+        typingTabRow.layoutParams = LayoutParams(dp(100), touchSize)
 
         typingKeysContainer.orientation = VERTICAL
         typingKeysContainer.layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
 
         typingContainer.addView(typingKeysContainer)
     }
+
+    // ── 配色 ──────────────────────────────────────────────
 
     private fun applyPalette(p: KeyboardPalette) {
         setBackgroundColor(p.panel)
@@ -658,6 +774,36 @@ class SayItKeyboardView(
         readyBar.background = rounded(p.capsule, dp(24))
         readyInsertBtn.setTextColor(p.capsuleInk)
         readyDismissBtn.setColorFilter(p.capsuleInk)
+
+        // 全選 / 複製 / 貼上
+        for (btn in listOf(selectAllBtn, copyBtn, pasteBtn)) {
+            btn.background = keyBackground(p.function)
+            btn.setTextColor(p.functionInk)
+        }
+
+        // 頂端功能列
+        for (btn in listOf(clipActionBtn, favActionBtn, settingsActionBtn, undoRedoActionBtn)) {
+            btn.background = keyBackground(p.function)
+            btn.setTextColor(p.functionInk)
+        }
+
+        // 常用標點列
+        for (mark in puncMarks) {
+            mark.background = keyBackground(p.key)
+            mark.setTextColor(p.ink)
+            mark.centerMark(mark.text.toString())
+        }
+
+        // 主操作列
+        snippetActionBtn.background = keyBackground(p.function)
+        snippetActionBtn.setTextColor(p.functionInk)
+
+        speakActionBtn.background = keyBackground(p.primary)
+        speakMicIcon.setColorFilter(p.primaryInk)
+        speakLabel.setTextColor(p.primaryInk)
+
+        deleteActionBtn.background = keyBackground(p.function)
+        deleteActionBtn.setTextColor(p.functionInk)
 
         syncRow.setBackgroundColor(p.warningBg)
         syncMessage.setTextColor(p.warning)
@@ -684,11 +830,21 @@ class SayItKeyboardView(
         }
         voiceSpaceBtn.background = keyBackground(p.key)
         voiceSpaceBtn.setTextColor(p.ink)
+        // 「換行／前往」底色與「開始說話」一致（亮藍 primary）
+        voiceReturnBtn.background = keyBackground(p.primary)
+        voiceReturnBtn.setTextColor(p.primaryInk)
         cardContainer.background = rounded(p.card, dp(16), p.line, 1)
+
+        // 面板底色：整體用深墨藍 panel，主內容區域用淺一階 bodyBg
+        voiceContainer.setBackgroundColor(p.bodyBg)
+        favoritesContainer.setBackgroundColor(p.bodyBg)
+        clipboardContainer.setBackgroundColor(p.bodyBg)
+        typingContainer.setBackgroundColor(p.bodyBg)
     }
 
+    // ── Header 渲染 ────────────────────────────────────────
+
     private fun renderHeader(state: KeyboardUiState) {
-        // Toggle buttons
         val voiceSelected = state.mode == KeyboardMode.VOICE
         val busy = state.sessionState == SessionState.Recording || state.sessionState == SessionState.Transcribing
         modeToggle.alpha = if (busy) 0.55f else 1f
@@ -703,15 +859,19 @@ class SayItKeyboardView(
             val selected = (button === voiceToggleBtn) == voiceSelected
             button.isEnabled = !busy
             button.isSelected = selected
-            button.background = if (selected) InsetDrawable(rounded(palette.toggleThumb, dp(17)), 0, dp(7), 0, dp(7)) else null
-            button.setTextColor(if (selected) palette.toggleOn else palette.toggleOff)
+            // 選中：字放大＋底色（#636D79）；未選中：字縮小＋無底色
+            button.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (selected) 16f else 12f)
             button.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+            button.background = if (selected) InsetDrawable(rounded(palette.tabOn, dp(17)), 0, dp(4), 0, dp(4)) else null
+            button.setTextColor(if (selected) palette.tabInk else palette.tabOff)
         }
-        // 打字頁平常顯示分頁；有暫時提示（例如插入失敗）時先讓提示蓋過分頁，提示消失再換回來。
+        // 打字模式左側顯示 ABC／123 切換；其他模式（語音／我的最愛／剪貼簿）左側顯示「言 SayIt」。
+        // 右側「全選／複製／貼上」與「語音／打字」切換在任何模式都固定顯示，保持位置一致。
+        val typingMode = state.mode == KeyboardMode.TYPING
         val showBanner = state.transientBanner != null
-        typingTabRow.visibility = if (voiceSelected || showBanner) GONE else VISIBLE
-        brandIcon.visibility = if (voiceSelected) VISIBLE else GONE
-        statusLabel.visibility = if (voiceSelected || showBanner) VISIBLE else GONE
+        typingTabRow.visibility = if (typingMode) VISIBLE else GONE
+        brandIcon.visibility = if (typingMode) GONE else VISIBLE
+        statusLabel.visibility = if (typingMode || showBanner) GONE else VISIBLE
         val ready = state.sessionState as? SessionState.ReadyToInsert
         if (ready != null && !ready.automatically) {
             readyBar.visibility = VISIBLE
@@ -723,10 +883,11 @@ class SayItKeyboardView(
         statusLabel.text = state.transientBanner ?: "SayIt"
     }
 
+    // ── 語音面板渲染 ───────────────────────────────────────
+
     private fun renderVoicePanel(state: KeyboardUiState) {
         voiceReturnBtn.text = state.actionLabel
 
-        // 同意卡優先，其次是失敗或待重送的錄音、環境提示、一般錄音操作。
         val consent = state.consentPrompt
         val issue = state.environmentIssue
         val errorState = state.sessionState as? SessionState.Error
@@ -768,11 +929,14 @@ class SayItKeyboardView(
 
         // Normal mic stage
         cardContainer.visibility = GONE
-        hintRow.visibility = if (candidates == null) VISIBLE else INVISIBLE
-        voiceHintLabel.visibility = if (period.isEnabled) GONE else VISIBLE
+        // 閒置時顯示新的圖 1 三列（頂端功能列／標點列／主操作列），隱藏全形標點列與膠囊列；
+        // 錄音／轉文字時才切回全形標點列與中央膠囊列。
+        val recording = state.sessionState == SessionState.Recording || state.sessionState == SessionState.Transcribing
+        hintRow.visibility = if (recording) (if (candidates == null) VISIBLE else INVISIBLE) else GONE
+        voiceMainRow.visibility = if (recording) VISIBLE else GONE
+        voiceHintLabel.visibility = if (recording && period.isEnabled) GONE else VISIBLE
         clearKey.text = if (state.canUndoClear) "復原" else "全刪"
-        for (key in voiceMarks + clearKey) key.visibility = if (period.isEnabled) VISIBLE else GONE
-        voiceMainRow.visibility = VISIBLE
+        for (key in voiceMarks + clearKey) key.visibility = if (recording && period.isEnabled) VISIBLE else GONE
         recordingTime.visibility = if (state.sessionState == SessionState.Recording) VISIBLE else GONE
 
         micIcon.visibility = GONE
@@ -941,6 +1105,135 @@ class SayItKeyboardView(
         }
     }
 
+    // ── 我的最愛渲染（圖 2：卡片網格，固定高度＋捲動）──────
+    // 卡片第一排顯示「標題」，第二排顯示「說明」（若有）；
+    // 點擊輸出「主文」，長按輸出「副文」。卡片高度固定以完整呈現 2 行。
+
+    private fun renderFavoritesPanel(state: KeyboardUiState) {
+        favGrid.removeAllViews()
+        val favorites = state.favorites
+        val cardHeight = dp(60)
+
+        // 4 欄卡片列；每一列高度固定，超過一屏以捲動呈現
+        fun addRow(cells: List<TextView>) {
+            val rowLayout = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, cardHeight + dp(10))
+            }
+            for (cell in cells) {
+                (cell.layoutParams as LayoutParams).topMargin = dp(4)
+                (cell.layoutParams as LayoutParams).bottomMargin = dp(4)
+                rowLayout.addView(cell)
+            }
+            favGrid.addView(rowLayout)
+        }
+
+        fun newCard(): TextView = TextView(context).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
+                marginStart = dp(5); marginEnd = dp(5)
+            }
+        }
+
+        // 先放「返回」卡，讓它與卡片一併排進 4 欄網格（佔一個格）
+        val returnCard = newCard().apply {
+            text = "返回"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTypeface(null, Typeface.BOLD)
+            background = keyBackground(palette.function)
+            setTextColor(palette.functionInk)
+            setOnClickListener { callbacks.onToggleMode(KeyboardMode.VOICE) }
+        }
+
+        val totalCells = favorites.size + 1 // 加「返回」卡
+        val rowCount = (totalCells + 3) / 4
+        for (row in 0 until rowCount) {
+            val cells = (0 until 4).map { col ->
+                val idx = row * 4 + col
+                when {
+                    idx < favorites.size -> {
+                        val entry = favorites[idx]
+                        val desc = entry.description
+                        newCard().apply {
+                            setTextColor(palette.ink)
+                            background = keyBackground(palette.key)
+                            if (desc.isNullOrEmpty()) {
+                                setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+                                text = entry.title
+                            } else {
+                                // 標題用常規大碼，說明用較小、較淡的字色，讓兩行有明顯區分
+                                setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+                                val sb = android.text.SpannableStringBuilder()
+                                sb.append(entry.title)
+                                val nl = sb.length
+                                sb.append("\n$desc")
+                                sb.setSpan(android.text.style.RelativeSizeSpan(0.68f), nl + 1, sb.length, 0)
+                                sb.setSpan(android.text.style.ForegroundColorSpan(palette.cardSecondary), nl + 1, sb.length, 0)
+                                text = sb
+                            }
+                            setOnClickListener { callbacks.onFavoriteItemTap(entry) }
+                            setOnLongClickListener { callbacks.onFavoriteItemLongPress(entry); true }
+                        }
+                    }
+                    idx == favorites.size -> returnCard
+                    else -> {
+                        // 填滿尾列的空白格
+                        newCard().apply {
+                            background = keyBackground(palette.key)
+                            alpha = 0.3f
+                        }
+                    }
+                }
+            }
+            addRow(cells)
+        }
+    }
+
+    // ── 剪貼簿渲染（圖 3：歷史清單）──────────────────────
+
+    private fun renderClipboardPanel(state: KeyboardUiState) {
+        clipListView.removeAllViews()
+        val clips = state.clips
+
+        if (clips.isEmpty()) {
+            val empty = TextView(context).apply {
+                text = "尚無剪貼紀錄"
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                setTextColor(palette.secondary)
+                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(24)
+                }
+            }
+            clipListView.addView(empty)
+            return
+        }
+
+        clips.take(20).forEachIndexed { index, entry ->
+            val tv = TextView(context).apply {
+                text = entry.text
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+                setTextColor(palette.ink)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                background = keyBackground(palette.key)
+                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = dp(6); marginEnd = dp(6)
+                    if (index < clips.take(20).size - 1) topMargin = dp(6)
+                }
+                setOnClickListener { callbacks.onClipboardItemTap(entry) }
+                setOnLongClickListener { callbacks.onClipboardTogglePin(entry); true }
+            }
+            clipListView.addView(tv)
+        }
+    }
+
+    // ── 打字面板渲染（保留原本的 ABC/123 QWERTY）─────────
+
     private fun renderTypingPanel(state: KeyboardUiState) {
         typingTabRow.removeAllViews()
         val tabs = listOf(
@@ -952,14 +1245,14 @@ class SayItKeyboardView(
             val btn = TextView(context).apply {
                 text = title
                 gravity = Gravity.CENTER
-                setTypeface(null, Typeface.BOLD)
-                isSelected = selected
-                background = if (selected) InsetDrawable(rounded(palette.tabOn, dp(17)), 0, dp(7), 0, dp(7)) else null
-                setPadding(dp(12), 0, dp(12), 0)
+                // 選中：字放大＋底色；未選中：字縮小＋無底色（與語音/打字切換一致）
+                textSize = if (selected) 16f else 12f
+                setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+                background = if (selected) InsetDrawable(rounded(palette.tabOn, dp(17)), 0, dp(4), 0, dp(4)) else null
                 setTextColor(if (selected) palette.tabInk else palette.tabOff)
                 maxLines = 1
-                setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, TypedValue.COMPLEX_UNIT_DIP)
-                layoutParams = LayoutParams(dp(60), touchSize)
+                // 群組佔 1/4 寬，兩項各佔一半
+                layoutParams = LayoutParams(0, touchSize, 1f)
                 setOnClickListener { callbacks.onSelectTypingTab(tab) }
             }
             typingTabRow.addView(btn)
@@ -1045,6 +1338,8 @@ class SayItKeyboardView(
         return row
     }
 
+    // ── 通用工具 ──────────────────────────────────────────
+
     private fun keyRow(): LinearLayout = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -1090,7 +1385,6 @@ class SayItKeyboardView(
                 else -> palette.ink
             }
             background = keyBackground(bg)
-            // 全形標點的字面留白不對稱，只移動筆畫，不改變鍵帽和輸出。
             if (label.length == 1 && !label.first().isLetterOrDigit()) {
                 centerMark(label)
             }
@@ -1147,6 +1441,152 @@ class SayItKeyboardView(
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
+
+    private fun fitCapsule(width: Int) {
+        val textWidth = ceil(capsuleText.paint.measureText(capsuleText.text.toString())).toInt()
+        val gap = capsuleText.compoundDrawablePadding
+        if (waveformView.visibility == VISIBLE) {
+            val waveGap = (waveformView.layoutParams as LayoutParams).marginEnd
+            val fit = recordingFit(width - textWidth - waveGap, arrow.intrinsicWidth + gap, resources.displayMetrics.density)
+            waveformView.barCount = fit.bars
+            val icon = if (fit.arrow) arrow else null
+            if (capsuleText.compoundDrawables[0] !== icon) {
+                capsuleText.setCompoundDrawablesWithIntrinsicBounds(icon, null, null, null)
+            }
+            capsuleText.visibility = VISIBLE
+        } else {
+            val icon = if (micIcon.visibility == VISIBLE) micIcon else capsuleSpinner
+            val fits = fitsCaption(width, icon.layoutParams.width, gap, textWidth)
+            capsuleText.visibility = if (fits) VISIBLE else GONE
+            (icon.layoutParams as LayoutParams).marginEnd = if (fits) gap else 0
+        }
+    }
+
+    private fun TextView.centerMark(label: String) {
+        includeFontPadding = false
+        val ink = Rect()
+        paint.getTextBounds(label, 0, 1, ink)
+        val dx = (paint.measureText(label) / 2 - ink.exactCenterX()).roundToInt()
+        val dy = ((paint.ascent() + paint.descent()) / 2 - ink.exactCenterY()).roundToInt()
+        setPadding(dx, dy, -dx, -dy)
+    }
+
+    private fun isOnPeriod() = finger.x >= 0 && finger.x < period.width && finger.y >= 0 && finger.y < period.height
+
+    private fun highlight(menu: LinearLayout): String? {
+        val mark = candidateAt(finger.x + periodBounds.left - menu.left, finger.y + periodBounds.top - menu.top,
+            menu.width, menu.height, isOnPeriod())
+        punctuation.forEachIndexed { index, symbol ->
+            val item = menu.getChildAt(index)
+            val selected = symbol == mark
+            (item.background as GradientDrawable).setColor(if (selected) KeyboardPalette.Light.primaryInk else Color.TRANSPARENT)
+            val ink = if (selected) KeyboardPalette.Light.primary else KeyboardPalette.Light.primaryInk
+            (item as TextView).setTextColor(ink)
+        }
+        return mark
+    }
+
+    fun cancelPeriod() {
+        modeToggle.visibility = VISIBLE
+        if (hintRow.visibility == INVISIBLE) hintRow.visibility = VISIBLE
+        handler.removeCallbacks(showCandidates)
+        candidates?.let { overlay.remove(it) }
+        candidates = null
+        period.isPressed = false
+        period.parent?.requestDisallowInterceptTouchEvent(false)
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelPeriod()
+        super.onDetachedFromWindow()
+    }
+
+    private fun buildPeriod() {
+        period.contentDescription = "句號"
+        period.layoutParams = LayoutParams(0, 0).apply { marginEnd = dp(10) }
+        period.setOnClickListener { if (period.isEnabled) callbacks.onPeriod() }
+        for ((index, name) in listOf("問號", "驚嘆號", "頓號").withIndex()) {
+            ViewCompat.addAccessibilityAction(period, "輸入$name") { view, _ ->
+                if (view.isEnabled) callbacks.onCommitText(punctuation[index + 1])
+                view.isEnabled
+            }
+        }
+        period.setOnTouchListener { view, event ->
+            finger.set(event.x, event.y)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    view.isPressed = true
+                    view.parent.requestDisallowInterceptTouchEvent(true)
+                    handler.postAtTime(showCandidates, event.downTime + 400)
+                }
+                MotionEvent.ACTION_MOVE -> candidates?.let { highlight(it) }
+                MotionEvent.ACTION_CANCEL -> cancelPeriod()
+                MotionEvent.ACTION_UP -> if (view.isPressed) {
+                    val menu = candidates
+                    val mark = menu?.let { highlight(it) }
+                    cancelPeriod()
+                    if (menu == null) {
+                        if (isOnPeriod()) view.performClick()
+                    } else if (mark != null) callbacks.onCommitText(mark)
+                }
+            }
+            true
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = MeasureSpec.getSize(widthMeasureSpec)
+        val available = width - voiceContainer.paddingLeft - voiceContainer.paddingRight
+        val diameter = (available / 6).coerceIn(touchSize, dp(58))
+        for (button in listOf(leftRoundBtn, period, rightRoundBtn)) {
+            button.layoutParams.width = diameter
+            button.layoutParams.height = diameter
+        }
+        val gap = (leftRoundBtn.layoutParams as LayoutParams).marginEnd
+        val capsuleWidth = minOf(dp(200), available - 3 * (diameter + gap))
+        centerCapsule.layoutParams.width = capsuleWidth
+        fitCapsule(capsuleWidth - centerCapsule.paddingLeft - centerCapsule.paddingRight)
+        val metrics = resources.displayMetrics
+        val screen = metrics.heightPixels
+        val landscape = metrics.widthPixels > screen
+        val compact = !landscape && screen < 700 * metrics.density
+        val punctuationRoom = if (compact && typingContainer.visibility != VISIBLE) dp(14) else 0
+        val limit = if (landscape) Int.MAX_VALUE / 2 else keyboardHeightLimit(screen, metrics.density) + punctuationRoom
+        val minimumRow = ceil(44 * metrics.density).toInt()
+        val hint = dp(36)
+        val footer = if (compact) touchSize else touchSize + dp(6)
+        voiceBottomRow.layoutParams.height = footer
+        val minimum = if (typingContainer.visibility == VISIBLE) {
+            2 * (minimumRow + touchSize)
+        } else {
+            hint + centerCapsule.layoutParams.height + footer
+        }
+        val body = (limit - paddingBottom - touchSize).coerceIn(minimum, 4 * touchSize + dp(30))
+        cardContainer.minimumHeight = body - footer - dp(4)
+        // 語音閒置（三列）、打字（QWERTY）→ 貼合內容高度（與語音模式同高、消除下方空白）；
+        // 我的最愛、剪貼簿 → 佔滿可用高度以便內部捲動。
+        val wrapBody = when (lastState.mode) {
+            KeyboardMode.VOICE -> voiceContainer.visibility == VISIBLE && cardContainer.visibility != VISIBLE
+            KeyboardMode.TYPING -> typingContainer.visibility == VISIBLE
+            else -> false
+        }
+        bodyFrame.layoutParams.height = if (wrapBody) {
+            LayoutParams.WRAP_CONTENT
+        } else {
+            body
+        }
+        if (typingContainer.visibility == VISIBLE) {
+            // 打字鍵列改成固定高度，與語音模式各列同高（不再撐高）
+            for (i in 0 until typingKeysContainer.childCount) {
+                val params = typingKeysContainer.getChildAt(i).layoutParams as LayoutParams
+                params.height = touchSize
+                params.weight = 0f
+            }
+        }
+        hintRow.layoutParams.height = if (compact) hint else maxOf(hint, dp(30) + (body - 4 * touchSize) / 2)
+        val spec = if (compact) MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST) else heightMeasureSpec
+        super.onMeasure(widthMeasureSpec, spec)
+    }
 
     companion object {
         internal fun keyboardHeightLimit(screenHeight: Int, density: Float): Int =

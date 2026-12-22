@@ -21,6 +21,12 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    applicationVariants.all {
+        outputs.all {
+            (this as? com.android.build.gradle.internal.api.BaseVariantOutputImpl)?.outputFileName = "SayIt.apk"
+        }
+    }
+
     // 上架用的上傳金鑰放在 repo 外（預設 ~/.android-keys/sayit-upload.properties，可用
     // -PsayitUploadKeyProperties=<路徑> 改）；沒有這個檔時 release 照舊不簽章，CI 不受影響。
     val uploadKeyFile = file(
