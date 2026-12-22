@@ -3,7 +3,6 @@ package tw.jackle.sayit.core.storage
 import android.Manifest
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.provider.Settings
@@ -57,10 +56,10 @@ object ImeEnvironmentHelper {
     }
 
     fun hasMicrophonePermission(context: Context): Boolean {
-        return ContextCompat.checkSelfPermission(
+        return androidx.core.content.PermissionChecker.checkSelfPermission(
             context,
             Manifest.permission.RECORD_AUDIO,
-        ) == PackageManager.PERMISSION_GRANTED
+        ) == androidx.core.content.PermissionChecker.PERMISSION_GRANTED
     }
 
     fun isOnline(context: Context): Boolean {
