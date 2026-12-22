@@ -25,7 +25,7 @@ paths:
 | `create_sync_session` | `sync_bundle.rs` | useSyncStore 顯示／換網 | `json: String, preferred?: IPv4` | `Result<SyncSession, SyncError>`，成功回 `{sid, candidates, host, expiresAt, header, slices, len, n, compressedBytes}`。host 為實際綁定位址或 null；expiresAt 為 Unix 毫秒；n=0 只有頭碼。失敗回 `{code, len?}`（無 LAN 超過 60 片附密文長度）。全平台，不記日誌、不落檔 |
 | `close_sync_session` | `sync_lan.rs` | useSyncStore | `sid: String` | `Result<(), ()>`，只關閉符合 sid 的入口 |
 | `request_app_restart` | `lib.rs` | main-window.ts | — | `()` |
-| `update_hotkey_config` | `lib.rs` | useSettingsStore | `trigger_key: TriggerKey, trigger_mode: TriggerMode` | `Result<(), String>` |
+| `update_hotkey_config` | `lib.rs` | useSettingsStore | `trigger_key: TriggerKey, trigger_mode: TriggerMode, cancel_key: { keycode: u16, modifiers: ModifierFlag[] }` | `Result<(), String>` |
 | `get_hud_target_position` | `lib.rs` | — | `app: AppHandle` | `Result<HudTargetPosition, String>` |
 | `get_os_theme` | `lib.rs` | lib/theme.ts | — | `Option<String>`（`"dark"` \| `"light"`，非 Windows 回 `null`） |
 | `update_tray_recent` | `lib.rs` | useHistoryStore（主視窗） | `items: { id, text }[]`（最近 5 筆成功記錄，整理後優先）, `labels: { recentHint, openMain, quit }` | `Result<(), String>`（重建選單列選單；點最近某句＝以記錄 ID 找回完整文字寫剪貼簿） |
@@ -68,7 +68,7 @@ paths:
 | `play_stop_sound` | `plugins/sound_feedback.rs` | useVoiceFlowStore | — | `()` |
 | `play_error_sound` | `plugins/sound_feedback.rs` | useVoiceFlowStore | — | `()` |
 | `play_learned_sound` | `plugins/sound_feedback.rs` | NotchHud.vue | — | `()` |
-| `start_hotkey_recording` | `plugins/hotkey_listener.rs` | SettingsView | `state: State<HotkeyListenerState>` | `()` |
+| `start_hotkey_recording` | `plugins/hotkey_listener.rs` | SettingsView、OnboardingDialog | `state: State<HotkeyListenerState>, for_cancel: bool` | `Result<(), &'static str>`（按住觸發鍵或 Toggle 錄音中拒絕錄鍵，回 `hotkey_busy`） |
 | `cancel_hotkey_recording` | `plugins/hotkey_listener.rs` | SettingsView | `state: State<HotkeyListenerState>` | `()` |
 
 ## Rust → Frontend Events
@@ -89,7 +89,8 @@ paths:
 | `recording:time-limit` | audio_recorder.rs（600 秒封住樣本並同步重置熱鍵鎖存） | `RECORDING_TIME_LIMIT` | `()` |
 | `audio:waveform` | audio_recorder.rs | `AUDIO_WAVEFORM` | `WaveformPayload { levels: [f32; 6] }` |
 | `audio:preview-level` | audio_recorder.rs | `AUDIO_PREVIEW_LEVEL` | `AudioPreviewLevelPayload { level: f32 }` |
-| `sync:sent` | sync_bundle.rs（完整寫出長度與密文，不代表手機已套用） | `SYNC_SENT` | `SyncSentPayload`（`{ sid: string }`） |
+| `sync:progress` | sync_bundle.rs（僅主視窗，顯示確認碼、傳送中或本輪關閉） | `SYNC_PROGRESS` | `SyncProgressPayload`（`{ sid: string, state: "pin" 或 "sending" 或 "closed", pin: string 或 null }`） |
+| `sync:sent` | sync_bundle.rs（僅主視窗，完整寫出長度與密文，不代表手機已套用） | `SYNC_SENT` | `SyncSentPayload`（`{ sid: string }`） |
 | `main-window:visibility` | lib.rs（主視窗隱藏、最小化與恢復） | `MAIN_WINDOW_VISIBILITY` | `MainWindowVisibilityPayload`（boolean，false 關碼、true 恢復被中斷的待命摘要） |
 | `main-window:navigate` | lib.rs（macOS 應用程式選單「Settings… ⌘,」，先 show 主視窗） | `MAIN_WINDOW_NAVIGATE` | `{ path: string }`（目前只送 `/settings`；前端不讀 payload，收到就進入設定模式） |
 
