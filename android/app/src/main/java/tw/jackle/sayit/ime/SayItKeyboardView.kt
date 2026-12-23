@@ -86,6 +86,8 @@ interface KeyboardCallbacks {
     fun onCommitText(text: String)
     fun onBackspace()
     fun onClearOrUndo()
+    fun onUndo()
+    fun onRedo()
     fun onMoveCursor(delta: Int)
     fun onImeAction()
     fun onSwitchIme()
@@ -121,7 +123,6 @@ class SayItKeyboardView(
     // Header
     private val headerRow = LinearLayout(context)
     private val brandIcon = ImageView(context)
-    private val brandTitle = TextView(context)
     private val brandButton = LinearLayout(context)
     private val recordingTime = TextView(context)
     private val statusLabel = TextView(context)
@@ -186,7 +187,9 @@ class SayItKeyboardView(
     private val clipActionBtn = TextView(context)
     private val favActionBtn = TextView(context)
     private val settingsActionBtn = TextView(context)
-    private val undoRedoActionBtn = TextView(context)
+    private val undoRedoContainer = LinearLayout(context)
+    private val undoActionBtn = TextView(context)
+    private val redoActionBtn = TextView(context)
 
     // Punctuation row (圖 1 第二排：8 個常用標點)
     private val puncRow = LinearLayout(context)
@@ -377,20 +380,14 @@ class SayItKeyboardView(
         brandIcon.clipToOutline = true
         brandIcon.layoutParams = LayoutParams(dp(28), dp(28))
 
-        // 光放 logo 看不出能按（使用者 2026-12-19 實機回饋）：待機時攤開成有底色、有文字的按鈕。
-        brandTitle.text = "開啟 App"
-        brandTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-        brandTitle.setTypeface(null, Typeface.BOLD)
-        brandTitle.maxLines = 1
-        brandTitle.setPadding(dp(6), 0, dp(8), 0)
+        // 只留 logo（使用者 2026-12-23 要求拿掉「開啟 App」文字）；待機時有底色提示可按。
         brandButton.orientation = HORIZONTAL
-        brandButton.gravity = Gravity.CENTER_VERTICAL
+        brandButton.gravity = Gravity.CENTER
         brandButton.contentDescription = "開啟 SayIt"
         brandButton.setOnClickListener { callbacks.onOpenApp() }
         brandButton.layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, touchSize)
         brandButton.minimumWidth = touchSize
         brandButton.addView(brandIcon)
-        brandButton.addView(brandTitle)
 
         statusLabel.layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
             marginStart = dp(8)
@@ -405,17 +402,18 @@ class SayItKeyboardView(
         statusLabel.maxLines = 1
         statusLabel.ellipsize = TextUtils.TruncateAt.END
 
-        // 全選 / 複製 / 貼上 按鈕（圖 1 頂端右側）：採「權重」分配（每個 2f，比切換群 1f 更寬＝2 倍寬）。
-        // 整列右側全用權重瓜分剩餘空間，任何螢幕寬度都不會溢出裁切，故 語音/打字 永遠顯示得出來。
+        // 全選 / 複製 / 貼上 按鈕（圖 1 頂端右側）：寬度與常用標點列按鈕相同
+        // （標點列 8 顆均分整列寬，含左右內距與間距後每顆約螢幕寬 1/8 減 dp(8)）。
         selectAllBtn.text = "全選"
         copyBtn.text = "複製"
         pasteBtn.text = "貼上"
+        val toolBtnWidth = resources.displayMetrics.widthPixels / 8 - dp(8)
         for (btn in listOf(selectAllBtn, copyBtn, pasteBtn)) {
             btn.gravity = Gravity.CENTER
             btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             btn.setTypeface(null, Typeface.BOLD)
             btn.setPadding(dp(4), 0, dp(4), 0)
-            btn.layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 2f).apply {
+            btn.layoutParams = LayoutParams(toolBtnWidth, LayoutParams.MATCH_PARENT).apply {
                 marginStart = dp(3); marginEnd = dp(3)
             }
         }
@@ -489,17 +487,16 @@ class SayItKeyboardView(
     private fun buildTopActionRow() {
         topActionRow.orientation = HORIZONTAL
         topActionRow.gravity = Gravity.CENTER_VERTICAL
-        topActionRow.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, touchSize).apply {
-            topMargin = dp(4)
-        }
+        // 高度比 touchSize 少 dp(6) 且不加 topMargin：語音閒置三列＋底列合計與打字四列等高，
+        // 切換模式時鍵盤高度不跳動（使用者 2026-12-23 要求）。
+        topActionRow.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, touchSize - dp(6))
         topActionRow.setPadding(dp(6), 0, dp(6), 0)
 
         clipActionBtn.text = "剪貼簿"
         favActionBtn.text = "我的最愛"
         settingsActionBtn.text = "設定"
-        undoRedoActionBtn.text = "復原/重做"
 
-        for (btn in listOf(clipActionBtn, favActionBtn, settingsActionBtn, undoRedoActionBtn)) {
+        for (btn in listOf(clipActionBtn, favActionBtn, settingsActionBtn)) {
             btn.gravity = Gravity.CENTER
             btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             btn.setTypeface(null, Typeface.BOLD)
@@ -509,15 +506,36 @@ class SayItKeyboardView(
             }
         }
 
+        // 復原／重做兩顆箭頭按鈕，共用原本「復原/重做」那一格的寬度，其他按鍵寬度不變。
+        undoRedoContainer.orientation = HORIZONTAL
+        undoRedoContainer.layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
+            marginStart = dp(3); marginEnd = dp(3)
+        }
+        undoActionBtn.text = "↩"
+        undoActionBtn.contentDescription = "復原"
+        redoActionBtn.text = "↪"
+        redoActionBtn.contentDescription = "重做"
+        for ((index, btn) in listOf(undoActionBtn, redoActionBtn).withIndex()) {
+            btn.gravity = Gravity.CENTER
+            btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            btn.setTypeface(null, Typeface.BOLD)
+            btn.layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
+                if (index == 0) marginEnd = dp(3) else marginStart = dp(3)
+            }
+        }
+        undoRedoContainer.addView(undoActionBtn)
+        undoRedoContainer.addView(redoActionBtn)
+
         clipActionBtn.setOnClickListener { callbacks.onToggleMode(KeyboardMode.CLIPBOARD) }
         favActionBtn.setOnClickListener { callbacks.onToggleMode(KeyboardMode.FAVORITES) }
         settingsActionBtn.setOnClickListener { callbacks.onOpenSettings() }
-        undoRedoActionBtn.setOnClickListener { callbacks.onClearOrUndo() }
+        undoActionBtn.setOnClickListener { callbacks.onUndo() }
+        redoActionBtn.setOnClickListener { callbacks.onRedo() }
 
         topActionRow.addView(clipActionBtn)
         topActionRow.addView(favActionBtn)
         topActionRow.addView(settingsActionBtn)
-        topActionRow.addView(undoRedoActionBtn)
+        topActionRow.addView(undoRedoContainer)
     }
 
     // ── 常用標點列（圖 1 第二排）────────────────────────────
@@ -541,7 +559,7 @@ class SayItKeyboardView(
     private fun buildMainActionRow() {
         mainActionRow.orientation = HORIZONTAL
         mainActionRow.gravity = Gravity.CENTER_VERTICAL
-        mainActionRow.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, touchSize + dp(4))
+        mainActionRow.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, touchSize)
         mainActionRow.setPadding(dp(6), 0, dp(6), 0)
 
         // 常用短語
@@ -590,7 +608,7 @@ class SayItKeyboardView(
         deleteActionBtn.layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
             marginStart = dp(3); marginEnd = dp(3)
         }
-        deleteActionBtn.setOnClickListener { callbacks.onBackspace() }
+        attachRepeatableClick(deleteActionBtn) { callbacks.onBackspace() }
 
         mainActionRow.addView(snippetActionBtn)
         mainActionRow.addView(speakActionBtn)
@@ -800,7 +818,7 @@ class SayItKeyboardView(
         }
 
         // 頂端功能列
-        for (btn in listOf(clipActionBtn, favActionBtn, settingsActionBtn, undoRedoActionBtn)) {
+        for (btn in listOf(clipActionBtn, favActionBtn, settingsActionBtn, undoActionBtn, redoActionBtn)) {
             btn.background = keyBackground(p.function)
             btn.setTextColor(p.functionInk)
         }
@@ -891,11 +909,9 @@ class SayItKeyboardView(
         brandButton.visibility = if (typingMode) GONE else VISIBLE
         // 插入完成後已可再錄，跟待機一樣攤開
         val expanded = (state.sessionState is SessionState.Idle || state.sessionState is SessionState.Inserted) && !showBanner
-        brandTitle.visibility = if (expanded) VISIBLE else GONE
-        brandTitle.setTextColor(palette.ink)
         brandButton.background = if (expanded) InsetDrawable(rounded(palette.toggleTrack, dp(21), palette.line, 1), 0, dp(4), 0, dp(4)) else null
         // 設底圖會把內距清掉，順序不能對調
-        brandButton.setPadding(if (expanded) dp(5) else 0, 0, if (expanded) dp(4) else 0, 0)
+        brandButton.setPadding(if (expanded) dp(5) else 0, 0, if (expanded) dp(5) else 0, 0)
         statusLabel.visibility = if (typingMode || showBanner) GONE else VISIBLE
         val ready = state.sessionState as? SessionState.ReadyToInsert
         if (ready != null && !ready.automatically) {
@@ -1579,7 +1595,7 @@ class SayItKeyboardView(
         val limit = if (landscape) Int.MAX_VALUE / 2 else keyboardHeightLimit(screen, metrics.density) + punctuationRoom
         val minimumRow = ceil(44 * metrics.density).toInt()
         val hint = dp(36)
-        val footer = if (compact) touchSize else touchSize + dp(6)
+        val footer = touchSize + dp(6)
         voiceBottomRow.layoutParams.height = footer
         val minimum = if (typingContainer.visibility == VISIBLE) {
             2 * (minimumRow + touchSize)

@@ -86,19 +86,27 @@ class SayItInputMethodService : InputMethodService(), KeyboardCallbacks {
         serviceScope.launch {
             app.syncFiles.pendingServices.collect { keyboardView?.showSyncReminder(it) }
         }
-        // 監聽系統剪貼簿：有新內容時即時寫入 store，讓鍵盤「剪貼簿」清單保持最新
+        // 監聽系統剪貼簿：有新內容時即時寫入 store，讓鍵盤「剪貼簿」清單保持最新。
+        // Android 10+ 只有預設輸入法／有焦點的 App 讀得到內容，非預設期間複製的會漏，
+        // 靠 onStartInputView 開鍵盤時補同步最新一筆。
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return
         clipboardListener = object : android.content.ClipboardManager.OnPrimaryClipChangedListener {
             override fun onPrimaryClipChanged() {
-                val clip = cm.primaryClip
-                val text = clip?.getItemAt(0)?.coerceToText(this@SayItInputMethodService)?.toString().orEmpty().trim()
-                if (text.isNotEmpty()) {
-                    app.clipboardStore.add(text)
-                    refreshUi()
-                }
+                if (syncSystemClipboard()) refreshUi()
             }
         }
         runCatching { cm.addPrimaryClipChangedListener(clipboardListener) }
+    }
+
+    /** 把系統剪貼簿最新一筆同步進自己的清單；已是清單第一筆就不重複寫。回傳是否有變更。 */
+    private fun syncSystemClipboard(): Boolean {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return false
+        val clip = runCatching { cm.primaryClip }.getOrNull() ?: return false
+        if (clip.itemCount == 0) return false
+        val text = clip.getItemAt(0)?.coerceToText(this)?.toString().orEmpty().trim()
+        if (text.isEmpty()) return false
+        if (app.clipboardStore.list().firstOrNull()?.text == text) return false
+        return app.clipboardStore.add(text)
     }
 
     private var clipboardListener: android.content.ClipboardManager.OnPrimaryClipChangedListener? = null
@@ -125,6 +133,9 @@ class SayItInputMethodService : InputMethodService(), KeyboardCallbacks {
             session.observeInputChange(InputChangeKind.DOCUMENT_CHANGED, newToken)
         }
         currentDocToken = newToken
+        // 鍵盤打開時 SayIt 是當前輸入法、讀得到系統剪貼簿，補同步最新一筆
+        // （非預設期間在別處複製的內容靠這步進清單）。
+        syncSystemClipboard()
         session.recover()
         keyboardView?.updatePalette(KeyboardPalette.resolve(this, app.preferences.appearance))
         val actionLabel = SayItKeyboardView.resolveActionLabel(info?.imeOptions ?: 0)
@@ -452,6 +463,25 @@ class SayItInputMethodService : InputMethodService(), KeyboardCallbacks {
         refreshUi()
     }
 
+    // 復原／重做：送 Ctrl+Z／Ctrl+Shift+Z 給輸入框，由 App 自己的編輯歷史處理。
+    override fun onUndo() = sendUndoRedo(redo = false)
+
+    override fun onRedo() = sendUndoRedo(redo = true)
+
+    private fun sendUndoRedo(redo: Boolean) {
+        val ic = currentInputConnection ?: return
+        voiceComma = null
+        discardClear()
+        haptic()
+        val meta = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON or
+            if (redo) KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON else 0
+        val now = SystemClock.uptimeMillis()
+        ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_Z, 0, meta))
+        ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_Z, 0, meta))
+        session.observeInputChange(InputChangeKind.KEY_PRESSED)
+        refreshUi()
+    }
+
     override fun onMoveCursor(delta: Int) {
         voiceComma = null
         discardClear()
@@ -527,16 +557,25 @@ class SayItInputMethodService : InputMethodService(), KeyboardCallbacks {
     override fun onFavoriteItemTap(entry: FavoriteEntry) {
         haptic()
         onCommitText(entry.mainText)
+        returnToVoiceMode()
     }
 
     override fun onFavoriteItemLongPress(entry: FavoriteEntry) {
         haptic()
         onCommitText(entry.subText ?: entry.mainText)
+        returnToVoiceMode()
     }
 
     override fun onClipboardItemTap(entry: ClipboardEntry) {
         haptic()
         onCommitText(entry.text)
+        returnToVoiceMode()
+    }
+
+    // 剪貼簿／我的最愛輸出完成後自動跳回語音模式鍵盤（使用者 2026-12-23 要求）。
+    private fun returnToVoiceMode() {
+        uiState = uiState.copy(mode = KeyboardMode.VOICE)
+        refreshUi()
     }
 
     override fun onClipboardClearAll() {
