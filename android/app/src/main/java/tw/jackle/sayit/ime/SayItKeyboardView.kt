@@ -193,13 +193,17 @@ class SayItKeyboardView(
 
     // Punctuation row (圖 1 第二排：8 個常用標點)
     private val puncRow = LinearLayout(context)
-    private val puncMarks = listOf("?", "!", "\\", ":", "\"", "/", ",", ".").map { mark ->
+    private val puncMarks = listOf("?", "!", "-", ":", "\"", "()", ",", ".").map { mark ->
         TextView(context).apply {
             text = mark
             gravity = Gravity.CENTER
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
             setTypeface(null, Typeface.BOLD)
-            setOnClickListener { callbacks.onCommitText(mark) }
+            setOnClickListener {
+                callbacks.onCommitText(mark)
+                // 「()」輸出後游標左移一格，停在左右括號之間（使用者 2026-12-23 要求）
+                if (mark == "()") callbacks.onMoveCursor(-1)
+            }
         }
     }
 
@@ -1604,17 +1608,20 @@ class SayItKeyboardView(
         }
         val body = (limit - paddingBottom - touchSize).coerceIn(minimum, 4 * touchSize + dp(30))
         cardContainer.minimumHeight = body - footer - dp(4)
-        // 語音閒置（三列）、打字（QWERTY）→ 貼合內容高度（與語音模式同高、消除下方空白）；
-        // 我的最愛、剪貼簿 → 佔滿可用高度以便內部捲動。
+        // 語音閒置（三列）、打字（QWERTY）→ 貼合內容高度；
+        // 我的最愛、剪貼簿 → 與語音/打字同高（4 * touchSize），清單在同高度內捲動
+        // （使用者 2026-12-23 要求，不再佔滿可用高度）。
+        // 語音卡片（同意/錯誤/待插入）維持可用高度。
         val wrapBody = when (lastState.mode) {
             KeyboardMode.VOICE -> voiceContainer.visibility == VISIBLE && cardContainer.visibility != VISIBLE
             KeyboardMode.TYPING -> typingContainer.visibility == VISIBLE
             else -> false
         }
-        bodyFrame.layoutParams.height = if (wrapBody) {
-            LayoutParams.WRAP_CONTENT
-        } else {
-            body
+        bodyFrame.layoutParams.height = when {
+            wrapBody -> LayoutParams.WRAP_CONTENT
+            lastState.mode == KeyboardMode.CLIPBOARD || lastState.mode == KeyboardMode.FAVORITES ->
+                4 * touchSize
+            else -> body
         }
         if (typingContainer.visibility == VISIBLE) {
             // 打字鍵列改成固定高度，與語音模式各列同高（不再撐高）
